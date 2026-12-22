@@ -2,10 +2,10 @@ shader_type spatial;
 render_mode unshaded, world_vertex_coords;
 varying vec2 floor_position;
 #include "res://scripts/background_facets.gdshaderinc"
-// Presentation clock and decorative ripples (world x, world y, start clock, strength).
-// The clock only advances with unpaused gameplay, so a still frame stays still.
-uniform float clock = 0.0;
+// Decorative rings as of this frame: world x, world y, radius, remaining light.
+// Their band width and progress are worked out once on the CPU, not per pixel.
 uniform vec4 ripples[8];
+uniform float ripple_widths[8];
 uniform int ripple_count = 0;
 uniform vec3 grid_color : source_color = vec3(0.4, 0.8, 0.9);
 
@@ -28,12 +28,11 @@ void fragment() {
 	for (int i = 0; i < 8; i++) {
 		if (i >= ripple_count) break;
 		vec4 r = ripples[i];
-		vec2 d = p - vec2(r.x, -r.y);
+		vec2 d = p - r.xy;
 		float dist = length(d);
-		float age = max(clock - r.z, 0.0);
-		float front = age * (260.0 + 140.0 * r.w);
-		float fade = pow(max(1.0 - age / 1.6, 0.0), 2.0) * r.w;
-		float band = exp(-pow((dist - front) / (26.0 + 10.0 * r.w), 2.0)) * fade;
+		float offset = (dist - r.z) / ripple_widths[i];
+		if (abs(offset) > 3.0) continue;
+		float band = exp(-offset * offset) * r.w;
 		push += d / max(dist, 0.001) * band * 9.0;
 		wave_light += band;
 	}

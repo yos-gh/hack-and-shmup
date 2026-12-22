@@ -1,6 +1,6 @@
 extends RefCounted
 ## Authoring edges: retain silhouette/creases, omit coplanar triangulation.
-static func build(mesh: Mesh) -> ArrayMesh:
+static func add_surface(output: ArrayMesh, mesh: Mesh) -> void:
 	var edges: Dictionary = {}
 	var arrays := mesh.surface_get_arrays(0)
 	var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
@@ -35,6 +35,4 @@ static func build(mesh: Mesh) -> ArrayMesh:
 	result[Mesh.ARRAY_VERTEX] = vertices
 	result[Mesh.ARRAY_CUSTOM0] = endpoints
 	result[Mesh.ARRAY_TEX_UV] = uv
-	var output := ArrayMesh.new()
 	output.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,result,[],{},Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
-	return output

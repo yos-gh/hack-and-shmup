@@ -22,6 +22,14 @@ vec3 glow_level(vec2 uv, float lod, vec2 texel, float floor_level) {
 	return sum * smoothstep(floor_level, floor_level * 2.4, peak);
 }
 
+// The broad levels are smooth enough that one diagonal pair replaces four taps.
+vec3 glow_wide(vec2 uv, float lod, vec2 texel, float floor_level) {
+	vec2 o = texel * exp2(lod) * 0.5;
+	vec3 sum = (textureLod(screen_texture, uv + o, lod).rgb + textureLod(screen_texture, uv - o, lod).rgb) * 0.5;
+	float peak = max(sum.r, max(sum.g, sum.b));
+	return sum * smoothstep(floor_level, floor_level * 2.4, peak);
+}
+
 void fragment() {
 	vec2 uv = SCREEN_UV;
 	vec2 texel = SCREEN_PIXEL_SIZE;
@@ -35,9 +43,9 @@ void fragment() {
 	vec3 color = base;
 #ifndef SCREEN_FX_LITE
 	vec3 glow = glow_level(uv, 1.0, texel, 0.24) * 0.35
-		+ glow_level(uv, 2.5, texel, 0.14) * 0.6
-		+ glow_level(uv, 4.0, texel, 0.10) * 0.5
-		+ glow_level(uv, 5.5, texel, 0.08) * 0.4;
+		+ glow_wide(uv, 2.5, texel, 0.14) * 0.6
+		+ glow_wide(uv, 4.0, vec2(-texel.x, texel.y), 0.10) * 0.5
+		+ glow_wide(uv, 5.5, texel, 0.08) * 0.4;
 	color += glow * bloom_strength;
 #endif
 	// Hue-preserving shoulder: compress by the brightest channel so saturated

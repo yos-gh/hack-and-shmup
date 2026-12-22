@@ -7,7 +7,7 @@ const DepthView = preload("res://scripts/depth_view.gd")
 const BossFx = preload("res://scripts/boss_fx.gd")
 var particle_batch: MultiMesh
 var particles_warmed := false
-var field_projectiles = preload("res://scripts/field_projectiles.gd").new()
+var projectiles = preload("res://scripts/projectile_batches.gd").new()
 var radial_cache: Dictionary = {}
 var radial_floor := -1
 var radial_discovery := -1
@@ -124,59 +124,8 @@ func draw(game, screen: Vector2) -> void:
 		elif e.kind in [Catalog.Enemy.FLANKER,Catalog.Enemy.INTERCEPTOR]:
 			MobVisuals.draw_body(game,e)
 	draw_pickups(game)
-	field_projectiles.draw(game,view)
-	for b in game.bullets:
-		var shape: String = Catalog.projectile_shape(b)
-		if shape == "pearl": continue
-		if game.cells.get(game.tile(b.p), -1) >= 0 and not game.discovered.has(game.cells[game.tile(b.p)]): continue
-		if b.get("energy_orb",false):
-			var radius: float = b.orb_radius
-			var charge: bool = b.orb_phase == "charge"
-			var flash: float = clampf(b.orb_flash/0.15,0.0,1.0)
-			glow(game,b.p,radius*2.1,Color(0.62,0.3,1.0,0.32+flash*0.3))
-			if not charge and b.v.length() > 0:
-				var tail: Vector2 = b.p-b.v.normalized()*minf(58.0,b.v.length()*0.2)
-				game.draw_line(tail,b.p,Color(0.72,0.4,1.0,0.25),radius*0.7,true)
-			game.draw_circle(b.p,radius+6,Color(0.57,0.26,0.82,0.14+flash*0.18))
-			game.draw_circle(b.p,radius,Color(0.6,0.31,0.91,0.37+flash*0.2))
-			game.draw_arc(b.p,radius,0,TAU,48,Color(0.9,0.67,1.0,0.8),3,true)
-			game.draw_arc(b.p,radius*0.66,0,TAU,40,Color(0.9,0.77,1.0,0.5),2,true)
-			game.draw_circle(b.p,radius*0.36,Color(0.94,0.83,1.0,0.8))
-			if charge:
-				var progress: float = clampf(b.orb_age/1.05,0.0,1.0)
-				game.draw_arc(b.p,radius+12,-PI/2,-PI/2+TAU*progress,48,Color(1.0,0.88,1.0,0.85),3,true)
-			else:
-				for spoke in range(6):
-					var axis: Vector2 = Vector2.from_angle(spoke*TAU/6+b.orb_age*1.5)
-					game.draw_line(b.p+axis*(radius+4),b.p+axis*(radius+13),Color(0.86,0.66,1.0,0.5),2,true)
-			continue
-		var bullet_ink = Color("ff788e") if b.get("pressure",false) else (Color("d996ed") if b.get("guided",false) else Color("ffb95e"))
-		if not b.hostile and b.get("scatter_visual",false):
-			var tail: Vector2 = game.attack_end(b.p,-b.v.normalized(),22)
-			game.draw_line(tail,b.p,Color(0.45,1,0.86,0.22),6,true)
-			game.draw_line(tail.lerp(b.p,0.3),b.p,Color(0.55,1,0.88,0.7),2.5,true)
-			game.draw_line(tail.lerp(b.p,0.7),b.p,Color("f2fffb"),1.5,true)
-		else:
-			var heading: Vector2 = b.v.normalized()
-			if b.hostile:
-				var tail: Vector2 = b.p-heading*12
-				if b.get("guided",false):
-					# Guided seekers leave a fading exhaust plume.
-					for k in range(3):
-						game.draw_line(b.p-heading*(10+k*9),b.p-heading*(19+k*9),Color(bullet_ink,0.32-k*0.09),5.0-k,true)
-				# Hostile shots keep a dark keyline, then a warm danger halo and hot core.
-				glow(game,b.p,11,Color(bullet_ink,0.30))
-				game.draw_line(tail,b.p,Color("151520"),6,true)
-				game.draw_line(tail,b.p,bullet_ink,4,true)
-				game.draw_line(b.p-heading*5,b.p,Color("fff6e6"),2,true)
-				if shape == "seeker":
-					var fin: Vector2 = heading.orthogonal()*5
-					game.draw_polyline(PackedVector2Array([tail+fin,b.p-heading*5,tail-fin]),bullet_ink,2,true)
-			else:
-				var tail: Vector2 = b.p-heading*18
-				game.draw_line(tail,b.p,Color(0.35,1,0.82,0.18),5,true)
-				game.draw_line(tail.lerp(b.p,0.35),b.p,Color(0.5,1,0.86,0.6),2.2,true)
-				game.draw_line(b.p-heading*6,b.p,Color("f4fffb"),1.6,true)
+	projectiles.draw(game,view)
+	for orb in projectiles.orbs: draw_orb(game,orb)
 	var preview_aim: Vector2 = game.controls.aim(game)
 	var preview_alpha = 0.18 if game.sub_cd <= 0 else 0.06
 	if game.sub_weapon == 0:
@@ -302,6 +251,27 @@ func draw(game, screen: Vector2) -> void:
 		game.draw_arc(game.player,21,-PI/2,-PI/2+TAU*remaining,48,Color("63f5ce"),2)
 	if not game.boss_floor and game.time_left <= 5.0:
 		game.draw_arc(game.player,29,-PI/2,-PI/2+TAU*clampf(game.time_left/5,0.001,1),48,Color(1,0.28,0.34,0.8),3)
+
+func draw_orb(game, b: Dictionary) -> void:
+	var radius: float = b.orb_radius
+	var charge: bool = b.orb_phase == "charge"
+	var flash: float = clampf(b.orb_flash/0.15,0.0,1.0)
+	glow(game,b.p,radius*2.1,Color(0.62,0.3,1.0,0.32+flash*0.3))
+	if not charge and b.v.length() > 0:
+		var tail: Vector2 = b.p-b.v.normalized()*minf(58.0,b.v.length()*0.2)
+		game.draw_line(tail,b.p,Color(0.72,0.4,1.0,0.25),radius*0.7,true)
+	game.draw_circle(b.p,radius+6,Color(0.57,0.26,0.82,0.14+flash*0.18))
+	game.draw_circle(b.p,radius,Color(0.6,0.31,0.91,0.37+flash*0.2))
+	game.draw_arc(b.p,radius,0,TAU,48,Color(0.9,0.67,1.0,0.8),3,true)
+	game.draw_arc(b.p,radius*0.66,0,TAU,40,Color(0.9,0.77,1.0,0.5),2,true)
+	game.draw_circle(b.p,radius*0.36,Color(0.94,0.83,1.0,0.8))
+	if charge:
+		var progress: float = clampf(b.orb_age/1.05,0.0,1.0)
+		game.draw_arc(b.p,radius+12,-PI/2,-PI/2+TAU*progress,48,Color(1.0,0.88,1.0,0.85),3,true)
+	else:
+		for spoke in range(6):
+			var axis: Vector2 = Vector2.from_angle(spoke*TAU/6+b.orb_age*1.5)
+			game.draw_line(b.p+axis*(radius+4),b.p+axis*(radius+13),Color(0.86,0.66,1.0,0.5),2,true)
 
 # The aiming guide reuses its traced lanes while the player, aim, width and
 # opened rooms are unchanged.
