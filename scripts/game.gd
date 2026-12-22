@@ -485,7 +485,7 @@ func _physics_process(delta: float) -> void:
 		queue_redraw()
 		return
 	if pending_respawn:
-		restart_attempt()
+		session.retry(self)
 		queue_redraw()
 		return
 	hit_flash = maxf(0,hit_flash-delta)
@@ -494,6 +494,9 @@ func _physics_process(delta: float) -> void:
 	var secondary: bool = controls.secondary(self)
 	if not primary and not secondary: fire_armed = true
 	timeout_banner = maxf(0, timeout_banner - delta)
+	if session.advance_rewind(self,delta):
+		queue_redraw()
+		return
 	if not boss_floor:
 		time_left = maxf(0, time_left - delta)
 		sound.update_time_warning(time_left)
