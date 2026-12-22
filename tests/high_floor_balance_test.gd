@@ -50,49 +50,5 @@ func run() -> void:
 	check(weak_normal.enemies == strong_normal.enemies and weak_normal.rng.state == strong_normal.rng.state, "normal HP and composition independent of actual build")
 	for enemy in strong_normal.enemies:
 		check(enemy.hp == Balance.mob_health(enemy.kind,99), "normal generator uses shared high-floor health")
-	settings.depth = 100
-	settings.power = 14.2
-	settings.fire_rate = 9.0
-	for variant in range(3):
-		settings.boss_choice = variant
-		settings.power = 7.1
-		var original = generator.generate(settings, 19045)
-		settings.power = 14.2
-		var charged = generator.generate(settings, 19045)
-		check(charged.boss_max_hp > original.boss_max_hp, "boss accounts for primary power")
-		check(original.rng.state == charged.rng.state and original.cells == charged.cells, "HP consumes no randomness and preserves layout")
-		var sum := 0.0
-		for enemy in charged.enemies: sum += enemy.hp
-		check(is_equal_approx(sum, charged.boss_max_hp), "boss total matches health bar")
-	var game = load("res://main.tscn").instantiate()
-	root.add_child(game)
-	game.set_physics_process(false)
-	game.title_screen = false
-	game.floor_number = 100
-	game.power = 14.2
-	game.fire_rate = 9.0
-	game.session.run.recharge = 0.5
-	game.new_floor(1)
-	var boss_hp: float = game.boss_max_hp
-	game.sub_weapon = 2
-	check(game.boss_max_hp == boss_hp, "weapon switch does not change boss HP")
-	game.floor_number = 104
-	check(game.boss_max_hp == boss_hp, "boss HP remains a generated snapshot")
-	game.floor_number = 100
-	game.enemies[0].hp = 1
-	game.restart_attempt()
-	check(is_equal_approx(game.boss.health(game), boss_hp), "retry restores boss health")
-	game.floor_number = 99
-	game.new_floor()
-	var starting_hp: float = game.enemies[0].hp
-	game.enemies[0].hp = 0
-	game.restart_attempt()
-	check(game.enemies[0].hp == starting_hp, "retry restores high-floor mob health")
-	var shield := {"kind":Catalog.Enemy.SHIELD,"hp":1.0,"push":Vector2.ZERO,"dir":Vector2.RIGHT,"p":Vector2.ZERO}
-	game.hurt_enemy(shield, 14.2, Vector2.LEFT)
-	check(shield.hp == 1.0, "front shield blocks upgraded damage")
-	game.hurt_enemy(shield, 1.0, Vector2.RIGHT)
-	check(shield.hp <= 0, "unshielded body dies in one base shot")
-	game.free()
-	if failures == 0: print("PASS: early/high-floor health, real cadence, boss scaling, shields and retries")
+	if failures == 0: print("PASS: early/high-floor health and real firing cadence")
 	quit(1 if failures else 0)

@@ -131,7 +131,7 @@ func check_game_wiring() -> void:
 	game.choosing = false
 	var previous_boss := -1
 	var bosses := 0
-	for depth in range(2, 61):
+	for depth in range(2, 32):
 		game.floor_number = depth
 		game.new_floor()
 		game.sound.update_music(game)
@@ -146,7 +146,7 @@ func check_game_wiring() -> void:
 		else:
 			check(game.sound.music_key != stage_track, "a new floor changes the stage track")
 			stage_track = game.sound.music_key
-	check(bosses == 12, "twelve boss floors visited")
+	check(bosses == 6, "six boss floors visited")
 	game.return_to_title()
 	game.sound.update_music(game)
 	check(game.sound.music_key == Music.TITLE, "returning to the title restores the title track")

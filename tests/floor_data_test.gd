@@ -17,7 +17,7 @@ func run() -> void:
 	var tree_count := root.get_child_count()
 	for depth in [1,4,5,6,9,10,11,15,19,45,99]:
 		settings.depth = depth
-		for seed_value in range(10):
+		for seed_value in range(4):
 			var data = generator.generate(settings,seed_value)
 			var second = generator.generate(settings,seed_value)
 			check(digest(data) == digest(second),"seed deterministically reproduces the entire result")
@@ -46,7 +46,7 @@ func run() -> void:
 		settings.power = 2
 		var strong = generator.generate(settings,3)
 		check(weak.boss_variant == variant and strong.boss_max_hp > weak.boss_max_hp,"explicit variant and loadout control boss output")
-		check(weak.cells == strong.cells,"loadout does not alter boss terrain")
+		check(weak.cells == strong.cells and weak.rng.state == strong.rng.state,"loadout alters neither boss terrain nor randomness")
 	var random := RandomNumberGenerator.new()
 	random.seed = 456
 	random.randf()

@@ -110,5 +110,8 @@ func run() -> void:
 	key(KEY_ENTER,false)
 	check(not game.paused,"plain Enter still presses RESUME")
 	root.mode = Window.MODE_WINDOWED
+	game.free()
+	# Let the audio thread let go of its clips before the leak check at exit.
+	await create_timer(0.1).timeout
 	if failures == 0: print("PASS: Alt+Enter only toggles fullscreen")
 	quit(1 if failures else 0)

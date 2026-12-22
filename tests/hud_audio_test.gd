@@ -78,5 +78,7 @@ func run() -> void:
 		check(layout.weapon.end.x < layout.timer.position.x and layout.timer.end.x <= width, "timer and weapon do not overlap")
 		if layout.map.size.x > 0: check(layout.timer.end.x < layout.map.position.x and layout.map.end.x <= width, "minimap stays separate")
 	game.free()
+	# Let the audio thread let go of its clips before the leak check at exit.
+	await create_timer(0.1).timeout
 	if failures == 0: print("PASS: HUD cooldown/switching/layout and audio saturation/priority/mute/timer/retry")
 	quit(1 if failures else 0)

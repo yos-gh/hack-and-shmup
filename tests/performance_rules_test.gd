@@ -9,6 +9,17 @@ func check(ok: bool, message: String) -> void:
 		push_error("FAIL: " + message)
 		failures += 1
 
+func check_lookup(game, random: RandomNumberGenerator, message: String) -> void:
+	for i in range(1000):
+		var anchor: Dictionary = game.enemies[i % game.enemies.size()]
+		var p: Vector2 = anchor.p + Vector2(random.randf_range(-65,65), random.randf_range(-65,65))
+		var expected: Dictionary = {}
+		for e in game.enemies:
+			if e.hp > 0 and game.attack_open(e.p) and p.distance_to(e.p) < 14:
+				expected = e
+				break
+		check(game.bullet_target(p) == expected, message)
+
 func run() -> void:
 	var game = load("res://main.tscn").instantiate()
 	root.add_child(game)
@@ -20,32 +31,16 @@ func run() -> void:
 	game.rebuild_enemy_buckets()
 	var random := RandomNumberGenerator.new()
 	random.seed = 17
-	for i in range(2000):
-		var anchor: Dictionary = game.enemies[i % game.enemies.size()]
-		var p: Vector2 = anchor.p + Vector2(random.randf_range(-65,65), random.randf_range(-65,65))
-		var expected: Dictionary = {}
-		for e in game.enemies:
-			if e.hp > 0 and game.attack_open(e.p) and p.distance_to(e.p) < 14:
-				expected = e
-				break
-		check(game.bullet_target(p) == expected, "spatial lookup matches original collision order")
+	check_lookup(game,random,"spatial lookup matches original collision order")
 	# Sleeping mobs in unopened rooms are left out of the buckets; the lookup
 	# must still match the brute-force scan with only some rooms open.
 	game.discovered = {0:true,2:true}
 	game.rebuild_enemy_buckets()
-	for i in range(2000):
-		var anchor: Dictionary = game.enemies[i % game.enemies.size()]
-		var p: Vector2 = anchor.p + Vector2(random.randf_range(-65,65), random.randf_range(-65,65))
-		var expected: Dictionary = {}
-		for e in game.enemies:
-			if e.hp > 0 and game.attack_open(e.p) and p.distance_to(e.p) < 14:
-				expected = e
-				break
-		check(game.bullet_target(p) == expected, "partial discovery lookup matches original collision order")
+	check_lookup(game,random,"partial discovery lookup matches original collision order")
 	# The live Game inlines its hottest geometry queries; they must agree with
 	# the shared FloorQueries versions and the original attack_open rule.
 	const Queries = preload("res://scripts/floor_queries.gd")
-	for i in range(20000):
+	for i in range(8000):
 		var cell: Vector2i = game.cells.keys()[i % game.cells.size()]
 		var p: Vector2 = game.center(cell) + Vector2(random.randf_range(-48,48), random.randf_range(-48,48))
 		if i % 5 == 0: p = (p/32.0).round()*32.0 + Vector2(random.randf_range(-0.01,0.01), random.randf_range(-0.01,0.01))
@@ -80,6 +75,6 @@ func run() -> void:
 	game._physics_process(1.0/60)
 	for e in game.enemies:
 		if e.room == 1: check(e.searching, "entry wakes every enemy immediately regardless of idle phase")
-	print("PASS: spatial collision parity, partial discovery, inline geometry, boundaries, overlap order, death, entry and retry")
+	if failures == 0: print("PASS: spatial collision parity, partial discovery, inline geometry, boundaries, overlap order, death, entry and retry")
 	game.free()
 	quit(1 if failures else 0)

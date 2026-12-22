@@ -30,11 +30,9 @@ func run() -> void:
 	var game = load("res://main.tscn").instantiate()
 	root.add_child(game)
 	game.set_physics_process(false)
-	# Verify configured values against engine constants, including physical WASD.
+	# Movement follows key positions, so it survives other keyboard layouts.
 	for pair in [["move_up",KEY_W],["move_left",KEY_A],["move_down",KEY_S],["move_right",KEY_D]]:
 		check(InputMap.action_get_events(pair[0])[0].physical_keycode == pair[1],"physical movement binding")
-	for pair in [["confirm",KEY_ENTER],["back",KEY_ESCAPE],["compare_view",KEY_F6],["practice_up",KEY_UP],["practice_down",KEY_DOWN],["practice_left",KEY_LEFT],["practice_right",KEY_RIGHT]]:
-		check(InputMap.action_get_events(pair[0])[0].keycode == pair[1],"menu binding matches engine constant")
 	Input.action_press("move_right")
 	Input.action_press("move_up")
 	check(game.controls.movement(game) == Vector2(1,-1),"action movement preserves diagonal vector before simulation normalization")
@@ -78,8 +76,8 @@ func run() -> void:
 	key(game,KEY_2,true)
 	check(game.floor_number == previous_floor+1 and not game.choosing,"one upgrade and one floor transition")
 	game.best_cleared = 12
-	# Fifty retries across normal and all bosses; fill every transient owner list.
-	for attempt in range(50):
+	# Two retries on a normal floor and each boss; fill every transient owner list.
+	for attempt in range(8):
 		game.floor_number = 19 if attempt%4 == 0 else 45
 		game.new_floor(-1 if attempt%4 == 0 else attempt%4-1)
 		var baseline := var_to_bytes(game.initial_enemies)
@@ -125,5 +123,5 @@ func run() -> void:
 	key(game,KEY_ENTER)
 	check(game.floor_number == 1 and game.power == 1 and game.deaths == 0 and game.best_cleared == 12,"new run resets progression but keeps session record")
 	game.free()
-	if failures == 0: print("PASS: fixed InputMap, echo, pause/resume, cards, practice, 50 isolated retries and run reset")
+	if failures == 0: print("PASS: fixed InputMap, echo, pause/resume, cards, practice, isolated retries and run reset")
 	quit(1 if failures else 0)

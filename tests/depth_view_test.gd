@@ -48,16 +48,20 @@ func run() -> void:
 		await process_frame
 		await RenderingServer.frame_post_draw
 		check(state(game) == before, "actual 3D rendering has no gameplay side effects")
+	# The cursor, the 2D overlays and the 3D ground share one projection.
 	for size_value in [Vector2i(1280,800), Vector2i(960,600), Vector2i(1000,800)]:
 		root.size = size_value
 		await process_frame
-		game.depth_view.sync(game)
-		var screen: Vector2 = game.get_viewport_rect().size
-		for offset in [Vector2.ZERO, Vector2(-370,-220), Vector2(410,210)]:
-			var point: Vector2 = game.camera_pos+offset
-			for height in [0.0, 7.0, 40.0]:
-				var projected: Vector2 = game.depth_view.camera.unproject_position(game.depth_view.project_point(point, height))
-				check(projected.distance_to(game.world_to_screen(point)) < 0.05, "orthographic position matches 2D at all tested heights/sizes")
+		for pitch in [0,25]:
+			game.set_view_pitch(pitch)
+			game.depth_view.sync(game)
+			for offset in [Vector2.ZERO, Vector2(-370,-220), Vector2(410,210)]:
+				var point: Vector2 = game.camera_pos+offset
+				var shown: Vector2 = game.world_to_screen(point)
+				check(game.screen_to_world(shown).distance_to(point) < 0.001, "cursor projection round trip")
+				check(game.depth_view.camera.unproject_position(game.depth_view.project_point(point)).distance_to(shown) < 0.08, "3D ground matches the 2D overlay at every size")
+				game.replay_input = {"cursor":shown}
+				check(game.player.is_equal_approx(point) or game.controls.aim(game).dot(game.player.direction_to(point)) > 0.999, "the mouse aims at the displayed point")
 	var node_count: int = game.depth_view.stage.get_child_count()
 	for i in range(8):
 		var before := state(game)
@@ -87,5 +91,7 @@ func run() -> void:
 	check(game.depth_view.cached_floor == game.floor_revision, "new floor invalidates geometry even with equal discovery count")
 	print("Depth sync max ms: ", game.depth_view.max_sync_ms, "; last floor rebuild ms: ", game.depth_view.last_rebuild_ms)
 	game.free()
+	# Let the audio thread let go of its clips before the leak check at exit.
+	await create_timer(0.1).timeout
 	if failures == 0: print("PASS: 3D/2D projection, replay parity, resize, toggle reuse and floor/retry invalidation")
 	quit(1 if failures else 0)
