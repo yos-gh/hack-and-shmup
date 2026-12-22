@@ -23,6 +23,7 @@ var stage := Node3D.new()
 var batches: Dictionary = {}
 var floor_batches = preload("res://scripts/floor_batches.gd").new()
 var warm_frames := 3
+var shown_tick := -1
 var cached_floor := -1
 var cached_discovery := 0
 var active := true
@@ -46,7 +47,7 @@ func _ready() -> void:
 	ripple_widths.resize(8)
 	ripple_widths.fill(1.0)
 	viewport.own_world_3d = true
-	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	viewport.msaa_3d = Viewport.MSAA_2X
 	add_child(viewport)
 	viewport.add_child(stage)
@@ -355,15 +356,21 @@ func set_light(value: bool) -> void:
 func set_active(value: bool) -> void:
 	active = value
 	set_process(value)
-	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if value else SubViewport.UPDATE_DISABLED
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if value else SubViewport.UPDATE_DISABLED
 	if value: sync(get_parent())
 
+# The scene only changes in physics ticks. On a faster display the frames between
+# two ticks show the finished 3D image and 2D commands again.
 func _process(_delta: float) -> void:
-	if not active: return
+	var tick := Engine.get_physics_frames()
+	if not active or tick == shown_tick: return
+	shown_tick = tick
+	refresh()
+
+func refresh() -> void:
 	warm_frames = maxi(0,warm_frames-1)
-	var game = get_parent()
-	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	sync(game)
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	sync(get_parent())
 
 func sync(game) -> void:
 	var started := Time.get_ticks_usec()

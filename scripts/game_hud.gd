@@ -92,8 +92,6 @@ func draw(game, screen: Vector2) -> void:
 		var fade: float = (1-progress)*0.5
 		game.draw_line(Vector2(0,80+progress*25),Vector2(screen.x,80+progress*25),Color(0.39,0.96,0.81,fade),2,true)
 		game.draw_line(Vector2(0,80+progress*25),Vector2(screen.x,80+progress*25),Color(0.39,0.96,0.81,fade*0.25),9,true)
-	if not game.controls.using_gamepad or game.replay_input.has("cursor"):
-		draw_cursor(game, game.controls.pointer(game), clock)
 
 func draw_buffs(game) -> void:
 	var y := 112.0 if game.boss_floor else 92.0
@@ -222,13 +220,13 @@ func glitch_title(game, screen: Vector2, y: float, text: String, size: int, ink:
 	game.draw_string(game.font, origin+Vector2(split,0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(1,0.1,0.3,ink.a*0.6))
 	game.draw_string(game.font, origin, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, ink)
 
-func draw_cursor(game, mouse: Vector2, clock: float) -> void:
+func draw_cursor(canvas: CanvasItem, mouse: Vector2, clock: float) -> void:
 	var spin: float = clock*1.2
 	for i in range(4):
 		var axis := Vector2.from_angle(spin+i*PI/2)
-		game.draw_line(mouse+axis*6,mouse+axis*12,CYAN,1.6,true)
-	game.draw_arc(mouse, 8, 0, TAU, 20, Color(CYAN,0.35), 1, true)
-	game.draw_circle(mouse, 1.5, Color.WHITE)
+		canvas.draw_line(mouse+axis*6,mouse+axis*12,CYAN,1.6,true)
+	canvas.draw_arc(mouse, 8, 0, TAU, 20, Color(CYAN,0.35), 1, true)
+	canvas.draw_circle(mouse, 1.5, Color.WHITE)
 
 func draw_title(game, screen: Vector2) -> void:
 	pass # Menu Controls own title and practice presentation.

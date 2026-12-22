@@ -174,6 +174,7 @@ func _ready() -> void:
 	effects_rng.randomize()
 	new_floor()
 	set_depth_view(true)
+	add_child(preload("res://scripts/cursor_view.gd").new())
 
 # tile/center/walkable/attack_open run thousands of times a frame with a full
 # crowd, so the live Game computes them inline (same results as FloorQueries).

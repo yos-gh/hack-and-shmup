@@ -55,7 +55,7 @@ func run() -> void:
 	# Diagnostics: hide named 3D batches (comma list) or change 3D MSAA.
 	for key in options.hide.split(",",false):
 		for child in game.depth_view.stage.get_children():
-			if child is MultiMeshInstance3D and (child.multimesh == game.depth_view.batches.get(key) or child.multimesh == game.depth_view.batches.get(key+"_wire")): child.visible = false
+			if child is MultiMeshInstance3D and (child.multimesh == game.depth_view.batches.get(key)): child.visible = false
 	game.depth_view.viewport.msaa_3d = {"0":Viewport.MSAA_DISABLED,"2":Viewport.MSAA_2X,"4":Viewport.MSAA_4X}[options.msaa]
 	if options.light == "1": game.toggle_display()
 	if options.fx == "0":
@@ -96,7 +96,7 @@ func run() -> void:
 		game._physics_process(1.0/60.0)
 		var physics_ms := (Time.get_ticks_usec()-started)/1000.0
 		started = Time.get_ticks_usec()
-		if game.depth_enabled: game.depth_view._process(1.0/60.0)
+		if game.depth_enabled: game.depth_view.refresh()
 		# Diagnostic fill-rate amplifier: same framing, more 3D pixels.
 		if options.depth_scale != "1": game.depth_view.viewport.size = Vector2i(game.get_viewport_rect().size*float(options.depth_scale))
 		var sync_ms := (Time.get_ticks_usec()-started)/1000.0
