@@ -170,7 +170,7 @@ func handle_event(game, event: InputEvent) -> void:
 			game.practice.open(game)
 			return
 		if game.practice.active and event is InputEventKey and event.is_action_pressed("retry_attempt"):
-			game.restart_attempt()
+			game.session.retry(game)
 			return
 		if event.is_action_pressed("back"):
 			if game.paused: game.return_to_title()

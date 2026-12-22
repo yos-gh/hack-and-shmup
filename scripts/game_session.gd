@@ -9,8 +9,39 @@ var paused := false
 var choosing := false
 var pending_respawn := false
 var fire_armed := false
+# After a miss the floor is already reset, and the camera races back from where
+# the player fell to the start. Play is held until it lands, so the scroll costs
+# neither floor time nor protection and cannot disturb a seeded opening.
+const REWIND_SPEED := 7000.0
+const REWIND_SHORTEST := 0.14
+const REWIND_LONGEST := 0.38
+const REWIND_IGNORE := 48.0
+var rewind_from := Vector2.ZERO
+var rewind_time := 0.0
+var rewind_left := 0.0
+
+func retry(game) -> void:
+	var fell_at: Vector2 = game.camera_pos
+	restart_attempt(game)
+	var distance: float = fell_at.distance_to(game.player)
+	if distance < REWIND_IGNORE: return
+	rewind_from = fell_at
+	rewind_time = clampf(distance/REWIND_SPEED,REWIND_SHORTEST,REWIND_LONGEST)
+	rewind_left = rewind_time
+	game.camera_pos = fell_at
+
+
+# True while the camera is still on its way and play must wait.
+func advance_rewind(game, delta: float) -> bool:
+	if rewind_left <= 0: return false
+	rewind_left = maxf(0.0,rewind_left-delta)
+	# Eased at both ends: a glimpse of the miss, then a soft stop on the player.
+	game.camera_pos = rewind_from.lerp(game.player,smoothstep(0.0,1.0,1.0-rewind_left/rewind_time))
+	return true
+
 
 func restart_attempt(game) -> void:
+	rewind_left = 0.0
 	game.sound.stop_boss_destruction()
 	game.presentation.reset()
 	game.boss.reset()
@@ -90,6 +121,7 @@ func return_to_title(game) -> void:
 	game.sound_mode.selecting = false
 	game.password_entry.selecting = false
 	game.title_screen = true
+	rewind_left = 0.0
 	game.paused = false
 	game.choosing = false
 	game.pending_respawn = false
