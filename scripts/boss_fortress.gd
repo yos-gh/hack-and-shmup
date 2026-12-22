@@ -67,6 +67,10 @@ func damage_plate(game, e: Dictionary, i: int, damage: float) -> void:
 		game.sound.play_sfx("armor_break")
 		game.burst(plate_position(e,i),Color("63f5ce"),8)
 
+# Everything a player shot can hit on this boss lies inside this rectangle.
+func shot_zone(e: Dictionary) -> Rect2:
+	return Rect2(e.p,Vector2.ZERO).grow(RADIUS+12.0)
+
 func intercept_bullet(game, bullet: Dictionary) -> bool:
 	for e in game.enemies:
 		if not e.has("plates") or e.hp <= 0: continue

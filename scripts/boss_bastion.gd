@@ -5,8 +5,9 @@ const TURRET_REBUILD := 7.0
 const ARM_OFFSETS := [Vector2(-105,-570),Vector2(-125,-350),Vector2(-90,-170),Vector2(-105,170),Vector2(-125,350),Vector2(-90,570),Vector2(-125,-455),Vector2(-125,455)]
 const MISSILE_PORT_Y := 245.0
 # Gun positions for the current tick; every player shot step tests them.
-var gun_cache: Array[Vector2] = []
-var gun_cache_key := []
+var gun_cache := PackedVector2Array()
+var gun_cache_age := -1.0
+var gun_cache_origin := Vector2.INF
 
 static func wall_curve(y: float) -> float:
 	# The entire curtain wall bows forward at its ends, including its sockets.
@@ -86,17 +87,26 @@ func turret_burst(boss, e: Dictionary, gun: int, rage: bool, delay: float = 0.12
 			salvo(boss,e,gun,delay,2+roundi(2*e.mid)+int(rage),0.16,165,"guided")
 			boss.salvos[-1]["guided"] = true
 
+func shot_zone(e: Dictionary) -> Rect2:
+	var zone := super.shot_zone(e)
+	for i in range(e.turrets.size()): zone = zone.merge(Rect2(gun_position(e,i),Vector2.ZERO).grow(23.0))
+	return zone
+
+func cache_guns(e: Dictionary) -> void:
+	gun_cache_age = e.age
+	gun_cache_origin = e.p
+	gun_cache.resize(e.turrets.size())
+	for i in range(gun_cache.size()): gun_cache[i] = gun_position(e,i)
+
 func intercept_bullet(game, bullet: Dictionary) -> bool:
 	for e in game.enemies:
 		if not e.has("turrets") or e.hp <= 0: continue
-		var key := [e.age,e.p,e.turrets.size()]
-		if key != gun_cache_key:
-			gun_cache_key = key
-			gun_cache.resize(e.turrets.size())
-			for i in range(e.turrets.size()): gun_cache[i] = gun_position(e,i)
-		for i in range(e.turrets.size()):
+		if e.age != gun_cache_age or e.p != gun_cache_origin or e.turrets.size() != gun_cache.size(): cache_guns(e)
+		var p: Vector2 = bullet.p
+		for i in range(gun_cache.size()):
+			if p.distance_to(gun_cache[i]) > 23: continue
 			var turret: Dictionary = e.turrets[i]
-			if turret.hp <= 0 or bullet.p.distance_to(gun_cache[i]) > 23: continue
+			if turret.hp <= 0: continue
 			turret.hp = maxf(0.0,turret.hp-bullet.damage)
 			game.combat_events.enemy_hit.emit(gun_cache[i],bullet.damage,true,false)
 			if turret.hp == 0:

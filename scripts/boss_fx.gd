@@ -1,6 +1,7 @@
 extends RefCounted
 ## Shared boss presentation: shield rings, energy cores, beams, target marks and
 ## impacts. Read-only snapshots of boss state; never consumes gameplay RNG.
+const Shape = preload("res://scripts/shape_mesh.gd")
 const DANGER := Color("ff4d6a")
 const WHITE_HOT := Color("fff6ea")
 
@@ -13,34 +14,52 @@ static func arc_band(center: Vector2, a: float, b: float, inner: float, outer: f
 	for i in range(steps,-1,-1): points.append(center+Vector2.from_angle(lerpf(a,b,float(i)/steps))*inner)
 	return points
 
-# Segmented armour ring in the boss's own hue. Damage heats a plate toward red;
-# a broken plate leaves a ghost socket that refills as it rebuilds.
-static func shield_ring(game, e: Dictionary, count: int, ink: Color, rebuild: float, inner: float = 84.0, outer: float = 108.0) -> void:
-	var mid := (inner+outer)*0.5
-	game.draw_arc(e.p,mid,0,TAU,96,Color(ink,0.06),outer-inner+6)
+# Local plate shapes centred on angle zero; each plate is one rotated stamp.
+static func plate_mesh(part: String, count: int, inner: float, outer: float, line: float, panel_alpha: float) -> ArrayMesh:
+	return Shape.baked([part,count,inner,outer,line,panel_alpha],func(shape): paint_plate(shape,part,0.44*TAU/count,inner,outer,line,panel_alpha))
+
+static func paint_plate(shape, part: String, half: float, inner: float, outer: float, line: float, panel_alpha: float) -> void:
+	var panel := arc_band(Vector2.ZERO,-half,half,inner,outer)
+	var edge := panel.duplicate()
+	edge.append(panel[0])
+	match part:
+		"plate":
+			shape.draw_colored_polygon(panel,Color(0.4,0.4,0.4,panel_alpha))
+			shape.draw_polyline(edge,Color(1,1,1,0.95),line,true)
+		"shine":
+			shape.draw_arc(Vector2.ZERO,outer-4,0.05-half,half-0.05,6,Color(1,1,1,0.55),1,true)
+		"ghost":
+			shape.draw_polyline(edge,Color.WHITE,1,true)
+		"crack":
+			# Fracture line across the damaged plate.
+			var mid := (inner+outer)*0.5
+			shape.draw_polyline(PackedVector2Array([Vector2.from_angle(-0.08)*outer,Vector2.from_angle(0.03)*(mid+3),Vector2.from_angle(-0.04)*(mid-4),Vector2.from_angle(0.07)*inner]),Color.WHITE,1.2,true)
+
+# Armour plates in the boss's own hue. Damage heats a plate toward red; a broken
+# plate leaves a ghost socket that refills as it rebuilds.
+static func shield_plates(game, center: Vector2, plates: Array, count: int, ink: Color, rebuild: float, inner: float, outer: float, fade: float = 1.0, line: float = 1.6, panel_alpha: float = 0.62, ghost_alpha: float = 0.14, cracks: bool = true) -> void:
+	var stamps = game.world_view.stamps
+	var panel := plate_mesh("plate",count,inner,outer,line,panel_alpha)
+	var shine := plate_mesh("shine",count,inner,outer,line,panel_alpha)
 	for i in range(count):
-		var plate: Dictionary = e.plates[i]
-		var a: float = (i-0.44)*TAU/count
-		var b: float = (i+0.44)*TAU/count
+		var plate: Dictionary = plates[i]
+		var pose := Transform2D(i*TAU/count,center)
 		if plate.hp > 0:
 			var health: float = clampf(plate.hp/plate.max_hp,0,1)
 			var tone := ink.lerp(DANGER,1.0-health)
-			var panel := arc_band(e.p,a,b,inner,outer)
-			game.draw_colored_polygon(panel,Color(tone.darkened(0.6),0.62))
-			panel.append(panel[0])
-			game.draw_polyline(panel,Color(tone,0.95),1.6,true)
-			game.draw_arc(e.p,outer-4,a+0.05,b-0.05,6,Color(tone.lightened(0.35),0.55),1,true)
-			if health < 0.55:
-				# Fracture line across the damaged plate.
-				var c := (a+b)*0.5
-				var crack := PackedVector2Array([e.p+Vector2.from_angle(c-0.08)*outer,e.p+Vector2.from_angle(c+0.03)*(mid+3),e.p+Vector2.from_angle(c-0.04)*(mid-4),e.p+Vector2.from_angle(c+0.07)*inner])
-				game.draw_polyline(crack,Color(WHITE_HOT,0.7*(1.0-health/0.55)),1.2,true)
+			stamps.put(panel,pose,Color(tone,fade))
+			stamps.put(shine,pose,Color(tone.lightened(0.35),fade))
+			if cracks and health < 0.55: stamps.put(plate_mesh("crack",count,inner,outer,line,panel_alpha),pose,Color(WHITE_HOT,0.7*(1.0-health/0.55)))
 		else:
 			var refill: float = clampf(1.0-plate.timer/maxf(rebuild,0.001),0,1)
-			var ghost := arc_band(e.p,a,b,inner,outer)
-			ghost.append(ghost[0])
-			game.draw_polyline(ghost,Color(ink,0.14),1,true)
-			game.draw_arc(e.p,outer,a,lerpf(a,b,refill),8,Color(ink,0.6),2,true)
+			var a: float = (i-0.44)*TAU/count
+			stamps.put(plate_mesh("ghost",count,inner,outer,line,panel_alpha),pose,Color(ink,ghost_alpha*fade))
+			game.draw_arc(center,outer,a,lerpf(a,(i+0.44)*TAU/count,refill),8,Color(ink,0.6*fade),2,true)
+
+static func shield_ring(game, e: Dictionary, count: int, ink: Color, rebuild: float, inner: float = 84.0, outer: float = 108.0) -> void:
+	var band := Shape.baked(["band",inner,outer],func(shape): shape.draw_arc(Vector2.ZERO,(inner+outer)*0.5,0,TAU,96,Color(1,1,1,0.06),outer-inner+6))
+	game.world_view.stamps.put(band,Transform2D(0,e.p),Color(ink,1))
+	shield_plates(game,e.p,e.plates,count,ink,rebuild,inner,outer)
 
 # Reactor core: a contained heart inside counter-rotating segment rings that
 # sit in the gap between the core crystal and the shield ring.
@@ -49,17 +68,23 @@ static func energy_core(game, p: Vector2, radius: float, ink: Color, clock: floa
 	var beat := 0.5+0.5*sin(clock*(9.0 if rage else 4.0))
 	var hue := ink.lerp(DANGER,0.55) if rage else ink
 	glow(game,p,radius*2.4,Color(hue,0.12+beat*0.06))
-	for i in range(6):
-		var start := spin+i*TAU/6
-		game.draw_arc(p,radius*1.6,start,start+TAU/6*0.62,10,Color(hue,0.9),2,true)
-	for i in range(3):
-		var start := -spin*1.4+i*TAU/3
-		game.draw_arc(p,radius*1.95,start,start+0.55,10,Color(hue.lightened(0.3),0.65),1.2,true)
+	glow(game,p,radius*(0.55+beat*0.12),Color(hue.lerp(Color.WHITE,0.4),0.55))
+	var stamps = game.world_view.stamps
+	stamps.put(segment_ring(radius*1.6,6,TAU/6*0.62,2),Transform2D(spin,p),Color(hue,0.9))
+	stamps.put(segment_ring(radius*1.95,3,0.55,1.2),Transform2D(-spin*1.4,p),Color(hue.lightened(0.3),0.65))
 	for i in range(12):
 		var axis := Vector2.from_angle(spin*0.5+i*TAU/12)
 		game.draw_line(p+axis*radius*2.15,p+axis*radius*(2.25+beat*0.1),Color(hue,0.45),1.2,true)
-	glow(game,p,radius*(0.55+beat*0.12),Color(hue.lerp(Color.WHITE,0.4),0.55))
-	game.draw_circle(p,radius*(0.14+beat*0.04),WHITE_HOT)
+	stamps.put(disc(),Transform2D(0,Vector2.ONE*radius*(0.14+beat*0.04),0,p),WHITE_HOT)
+
+# Evenly spaced arcs of one ring, from angle zero.
+static func segment_ring(radius: float, count: int, sweep: float, width: float) -> ArrayMesh:
+	return Shape.baked(["segments",radius,count,sweep,width],func(shape):
+		for i in range(count): shape.draw_arc(Vector2.ZERO,radius,i*TAU/count,i*TAU/count+sweep,10,Color.WHITE,width,true))
+
+# A unit disc to scale.
+static func disc() -> ArrayMesh:
+	return Shape.baked(["disc"],func(shape): shape.draw_circle(Vector2.ZERO,1,Color.WHITE))
 
 # Barrel charge: gathering light and a collapsing ring before a volley.
 static func charge(game, p: Vector2, progress: float, ink: Color, radius: float = 27.0) -> void:

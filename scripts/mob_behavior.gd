@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Catalog = preload("res://scripts/combat_catalog.gd")
+const TILE := 32.0
 const FLANK_DISTANCE := 100.0
 const FLANK_ANGLE := PI / 3.0
 const ESCAPE_DISTANCE := 192.0
@@ -20,25 +21,32 @@ func begin_frame() -> void:
 	if not warp_owner.is_empty() and warp_owner.hp <= 0: warp_owner = {}
 
 func chase(game, e: Dictionary, speed: float) -> Vector2:
-	var cell: Vector2i = game.tile(e.p)
-	var target: Vector2 = game.player if cell == game.tile(game.player) else game.center(game.flow.get(cell, cell))
-	return (target - e.p).normalized() * speed
+	return chase_direction(game,e.p) * speed
+
+# Toward the player inside their tile, otherwise toward the next flow tile.
+static func chase_direction(game, p: Vector2) -> Vector2:
+	var target: Vector2 = game.player
+	var cell := Vector2i(floori(p.x/TILE),floori(p.y/TILE))
+	if cell != Vector2i(floori(target.x/TILE),floori(target.y/TILE)):
+		target = Vector2(game.flow.get(cell,cell))*TILE+Vector2(TILE*0.5,TILE*0.5)
+	return (target - p).normalized()
 
 func velocity(game, e: Dictionary, delta: float, player_motion: Vector2) -> Vector2:
 	var definition = Catalog.ENEMIES[e.kind]
-	var toward: Vector2 = e.p.direction_to(game.player)
 	match e.kind:
+		Catalog.Enemy.CHASER:
+			return chase_direction(game,e.p) * definition.move_speed
 		Catalog.Enemy.SNIPER:
 			if e.cd <= 0:
-				game.emit_shot(e.p, toward, definition.bullet_speed, 1, true)
+				game.emit_shot(e.p, e.p.direction_to(game.player), definition.bullet_speed, 1, true)
 				game.enemy_attack_cue("sniper_fire",e.p)
 				e.cd = definition.shot_interval
 			return Vector2.ZERO
 		Catalog.Enemy.SHIELD:
-			return shield_velocity(game,e,delta,toward)
+			return shield_velocity(game,e,delta,e.p.direction_to(game.player))
 		Catalog.Enemy.FLANKER:
 			if e.p.distance_to(game.player) > FLANK_DISTANCE and game.attack_reaches(e.p,game.player):
-				var flank: Vector2 = toward.rotated(FLANK_ANGLE * e.get("flank_side",1))
+				var flank: Vector2 = e.p.direction_to(game.player).rotated(FLANK_ANGLE * e.get("flank_side",1))
 				# A bounded lookahead keeps the local turn out of walls and narrow passages.
 				var target: Vector2 = e.p + flank * 64.0
 				if game.walkable(target) and game.attack_reaches(e.p,target):

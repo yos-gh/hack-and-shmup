@@ -23,19 +23,23 @@ static func endpoint(game, origin: Vector2, direction: Vector2) -> Vector2:
 		var distance := minf(crossing.x,crossing.y)
 		var cross_x := crossing.x <= crossing.y+0.00001
 		var cross_y := crossing.y <= crossing.x+0.00001
+		if cross_x != cross_y:
+			# One boundary: the tile behind it decides whether the lane goes on.
+			if cross_x:
+				cell.x += step.x
+				crossing.x += stride.x
+			else:
+				cell.y += step.y
+				crossing.y += stride.y
+			room = cells.get(cell)
+			if room == null or not (room == -1 or discovered.has(room)): return origin+direction*maxf(0,distance-0.001)
+			continue
 		# Do not leak diagonally through the corner of blocked tiles.
-		if cross_x:
-			room = cells.get(Vector2i(cell.x+step.x,cell.y))
+		for neighbor in [Vector2i(cell.x+step.x,cell.y),Vector2i(cell.x,cell.y+step.y)]:
+			room = cells.get(neighbor)
 			if room == null or not (room == -1 or discovered.has(room)): return origin+direction*maxf(0,distance-0.001)
-		if cross_y:
-			room = cells.get(Vector2i(cell.x,cell.y+step.y))
-			if room == null or not (room == -1 or discovered.has(room)): return origin+direction*maxf(0,distance-0.001)
-		if cross_x:
-			cell.x += step.x
-			crossing.x += stride.x
-		if cross_y:
-			cell.y += step.y
-			crossing.y += stride.y
+		cell += step
+		crossing += stride
 		room = cells.get(cell)
 		if room == null or not (room == -1 or discovered.has(room)): return origin+direction*maxf(0,distance-0.001)
 	return origin

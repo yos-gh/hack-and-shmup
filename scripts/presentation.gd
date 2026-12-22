@@ -91,8 +91,8 @@ func track_motion(game, a: Vector2, b: Vector2, delta: float) -> void:
 	trail_clock = 0
 	if a.distance_squared_to(b)>0.1: add_trail(b,(b-a).normalized(),Color("63f5ce"),10,0.15)
 	for enemy in game.enemies:
-		if enemy.hp<=0 or not game.attack_open(enemy.p): continue
-		if enemy.charge>0: add_trail(enemy.p,enemy.dir,Color("ad8fff"),15,0.15)
+		if enemy.charge <= 0 or enemy.hp <= 0 or not game.attack_open(enemy.p): continue
+		add_trail(enemy.p,enemy.dir,Color("ad8fff"),15,0.15)
 func add_trail(p: Vector2, direction: Vector2, color: Color, radius: float, life: float) -> void:
 	var item: Dictionary = trails.pop_front() if trail_pool.is_empty() else trail_pool.pop_back()
 	item.p = p
@@ -101,9 +101,9 @@ func add_trail(p: Vector2, direction: Vector2, color: Color, radius: float, life
 	item.radius = radius
 	item.life = life
 	trails.append(item)
-func draw_world(game) -> void:
+func draw_world(game, view: Rect2) -> void:
 	for t in trails:
-		if not game.attack_open(t.p): continue
+		if not view.has_point(t.p) or not game.attack_open(t.p): continue
 		var alpha: float = t.life/0.15*0.5
 		var side: Vector2 = t.direction.orthogonal()*t.radius
 		var end: Vector2 = game.attack_end(t.p,-t.direction,22)

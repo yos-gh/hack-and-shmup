@@ -7,7 +7,8 @@ const DepthView = preload("res://scripts/depth_view.gd")
 const BossFx = preload("res://scripts/boss_fx.gd")
 var particle_batch: MultiMesh
 var particles_warmed := false
-var field_projectiles = preload("res://scripts/field_projectiles.gd").new()
+var stamps = preload("res://scripts/stamps.gd").new()
+var projectiles = preload("res://scripts/projectile_batches.gd").new()
 var radial_cache: Dictionary = {}
 var radial_floor := -1
 var radial_discovery := -1
@@ -67,6 +68,7 @@ func shock_outline(game, origin: Vector2, radius: float) -> PackedVector2Array:
 # Read-only 2D presentation. All commands use the host CanvasItem during _draw.
 # Combat coordinates and attack clipping remain owned by the simulation.
 func draw(game, screen: Vector2) -> void:
+	stamps.begin_frame()
 	if game.depth_enabled:
 		game.draw_texture_rect(game.depth_view.viewport.get_texture(), Rect2(Vector2.ZERO, screen), false)
 	game.draw_set_transform_matrix(game.world_transform())
@@ -84,22 +86,23 @@ func draw(game, screen: Vector2) -> void:
 					var edge = p + Vector2(16,16) + Vector2(d) * 16
 					var side = Vector2(-d.y, d.x) * 16
 					game.draw_line(edge - side, edge + side, Color("354858") if visible else Color("16202d"), 3)
-	game.presentation.draw_world(game)
+	game.presentation.draw_world(game,view)
 	if game.stairs_unlocked and game.discovered.has(game.goal_room): game.presentation.draw_stairs(game)
 	draw_lasers(game)
-	if game.boss_floor and game.boss_variant == 0: game.boss.fortress.draw(game)
-	if game.boss_floor and game.boss_variant == 1: game.boss.bastion.draw(game)
-	if game.boss_floor and game.boss_variant == 2: game.boss.triad.draw(game)
-	if game.boss_floor and game.boss_variant == 3: game.boss.wyrm.draw(game)
+	if game.boss_floor:
+		game.boss.controller(game.boss_variant).draw(game)
+		stamps.draw(game)
 	for e in game.enemies:
-		var room: int = game.cells.get(game.tile(e.p), -1)
-		if room >= 0 and not game.discovered.has(room): continue
 		var p: Vector2 = e.p
-		MobVisuals.draw_warning(game,e)
-		if e.kind == Catalog.Enemy.BOSS: continue
-		# Every remaining mob mark stays within 25px of its body, inside the
-		# view's 32px margin, so off-screen mobs would draw nothing visible.
-		if not view.has_point(p): continue
+		var warps: bool = e.kind == Catalog.Enemy.INTERCEPTOR
+		# Every mob mark but a warp preview stays within 25px of its body, inside
+		# the view's 32px margin, so off-screen mobs would draw nothing visible.
+		if (not warps and not view.has_point(p)) or e.kind == Catalog.Enemy.BOSS: continue
+		var room: int = game.cells.get(game.tile(p), -1)
+		if room >= 0 and not game.discovered.has(room): continue
+		if warps:
+			MobVisuals.draw_warning(game,e)
+			if not view.has_point(p): continue
 		var warning = game.attack_warning(e)
 		if e.has("drop"): draw_carrier_mark(game,e)
 		if not e.active:
@@ -124,59 +127,8 @@ func draw(game, screen: Vector2) -> void:
 		elif e.kind in [Catalog.Enemy.FLANKER,Catalog.Enemy.INTERCEPTOR]:
 			MobVisuals.draw_body(game,e)
 	draw_pickups(game)
-	field_projectiles.draw(game,view)
-	for b in game.bullets:
-		var shape: String = Catalog.projectile_shape(b)
-		if shape == "pearl": continue
-		if game.cells.get(game.tile(b.p), -1) >= 0 and not game.discovered.has(game.cells[game.tile(b.p)]): continue
-		if b.get("energy_orb",false):
-			var radius: float = b.orb_radius
-			var charge: bool = b.orb_phase == "charge"
-			var flash: float = clampf(b.orb_flash/0.15,0.0,1.0)
-			glow(game,b.p,radius*2.1,Color(0.62,0.3,1.0,0.32+flash*0.3))
-			if not charge and b.v.length() > 0:
-				var tail: Vector2 = b.p-b.v.normalized()*minf(58.0,b.v.length()*0.2)
-				game.draw_line(tail,b.p,Color(0.72,0.4,1.0,0.25),radius*0.7,true)
-			game.draw_circle(b.p,radius+6,Color(0.57,0.26,0.82,0.14+flash*0.18))
-			game.draw_circle(b.p,radius,Color(0.6,0.31,0.91,0.37+flash*0.2))
-			game.draw_arc(b.p,radius,0,TAU,48,Color(0.9,0.67,1.0,0.8),3,true)
-			game.draw_arc(b.p,radius*0.66,0,TAU,40,Color(0.9,0.77,1.0,0.5),2,true)
-			game.draw_circle(b.p,radius*0.36,Color(0.94,0.83,1.0,0.8))
-			if charge:
-				var progress: float = clampf(b.orb_age/1.05,0.0,1.0)
-				game.draw_arc(b.p,radius+12,-PI/2,-PI/2+TAU*progress,48,Color(1.0,0.88,1.0,0.85),3,true)
-			else:
-				for spoke in range(6):
-					var axis: Vector2 = Vector2.from_angle(spoke*TAU/6+b.orb_age*1.5)
-					game.draw_line(b.p+axis*(radius+4),b.p+axis*(radius+13),Color(0.86,0.66,1.0,0.5),2,true)
-			continue
-		var bullet_ink = Color("ff788e") if b.get("pressure",false) else (Color("d996ed") if b.get("guided",false) else Color("ffb95e"))
-		if not b.hostile and b.get("scatter_visual",false):
-			var tail: Vector2 = game.attack_end(b.p,-b.v.normalized(),22)
-			game.draw_line(tail,b.p,Color(0.45,1,0.86,0.22),6,true)
-			game.draw_line(tail.lerp(b.p,0.3),b.p,Color(0.55,1,0.88,0.7),2.5,true)
-			game.draw_line(tail.lerp(b.p,0.7),b.p,Color("f2fffb"),1.5,true)
-		else:
-			var heading: Vector2 = b.v.normalized()
-			if b.hostile:
-				var tail: Vector2 = b.p-heading*12
-				if b.get("guided",false):
-					# Guided seekers leave a fading exhaust plume.
-					for k in range(3):
-						game.draw_line(b.p-heading*(10+k*9),b.p-heading*(19+k*9),Color(bullet_ink,0.32-k*0.09),5.0-k,true)
-				# Hostile shots keep a dark keyline, then a warm danger halo and hot core.
-				glow(game,b.p,11,Color(bullet_ink,0.30))
-				game.draw_line(tail,b.p,Color("151520"),6,true)
-				game.draw_line(tail,b.p,bullet_ink,4,true)
-				game.draw_line(b.p-heading*5,b.p,Color("fff6e6"),2,true)
-				if shape == "seeker":
-					var fin: Vector2 = heading.orthogonal()*5
-					game.draw_polyline(PackedVector2Array([tail+fin,b.p-heading*5,tail-fin]),bullet_ink,2,true)
-			else:
-				var tail: Vector2 = b.p-heading*18
-				game.draw_line(tail,b.p,Color(0.35,1,0.82,0.18),5,true)
-				game.draw_line(tail.lerp(b.p,0.35),b.p,Color(0.5,1,0.86,0.6),2.2,true)
-				game.draw_line(b.p-heading*6,b.p,Color("f4fffb"),1.6,true)
+	projectiles.draw(game,view)
+	for orb in projectiles.orbs: draw_orb(game,orb)
 	var preview_aim: Vector2 = game.controls.aim(game)
 	var preview_alpha = 0.18 if game.sub_cd <= 0 else 0.06
 	if game.sub_weapon == 0:
@@ -303,6 +255,27 @@ func draw(game, screen: Vector2) -> void:
 	if not game.boss_floor and game.time_left <= 5.0:
 		game.draw_arc(game.player,29,-PI/2,-PI/2+TAU*clampf(game.time_left/5,0.001,1),48,Color(1,0.28,0.34,0.8),3)
 
+func draw_orb(game, b: Dictionary) -> void:
+	var radius: float = b.orb_radius
+	var charge: bool = b.orb_phase == "charge"
+	var flash: float = clampf(b.orb_flash/0.15,0.0,1.0)
+	glow(game,b.p,radius*2.1,Color(0.62,0.3,1.0,0.32+flash*0.3))
+	if not charge and b.v.length() > 0:
+		var tail: Vector2 = b.p-b.v.normalized()*minf(58.0,b.v.length()*0.2)
+		game.draw_line(tail,b.p,Color(0.72,0.4,1.0,0.25),radius*0.7,true)
+	game.draw_circle(b.p,radius+6,Color(0.57,0.26,0.82,0.14+flash*0.18))
+	game.draw_circle(b.p,radius,Color(0.6,0.31,0.91,0.37+flash*0.2))
+	game.draw_arc(b.p,radius,0,TAU,48,Color(0.9,0.67,1.0,0.8),3,true)
+	game.draw_arc(b.p,radius*0.66,0,TAU,40,Color(0.9,0.77,1.0,0.5),2,true)
+	game.draw_circle(b.p,radius*0.36,Color(0.94,0.83,1.0,0.8))
+	if charge:
+		var progress: float = clampf(b.orb_age/1.05,0.0,1.0)
+		game.draw_arc(b.p,radius+12,-PI/2,-PI/2+TAU*progress,48,Color(1.0,0.88,1.0,0.85),3,true)
+	else:
+		for spoke in range(6):
+			var axis: Vector2 = Vector2.from_angle(spoke*TAU/6+b.orb_age*1.5)
+			game.draw_line(b.p+axis*(radius+4),b.p+axis*(radius+13),Color(0.86,0.66,1.0,0.5),2,true)
+
 # The aiming guide reuses its traced lanes while the player, aim, width and
 # opened rooms are unchanged.
 func guide_lanes(game, aim: Vector2) -> Array:
@@ -339,21 +312,38 @@ func draw_lane_fills(game, rays: Array, direction: Vector2, color: Color) -> voi
 	var points := PackedVector2Array()
 	var indices := PackedInt32Array()
 	var tapers: Array = TAPER_SAMPLES.map(func(d): return game.LanceTrace.taper(d))
-	for ray in rays:
-		var length: float = ray.p.distance_to(ray.end)
-		if length*length < 0.01: continue
-		var offset: Vector2 = ray.p-ray.origin
-		var half: float = ray.width*0.5
-		var base := points.size()
-		for j in range(TAPER_SAMPLES.size()+1):
-			var d: float = TAPER_SAMPLES[j] if j < TAPER_SAMPLES.size() else length
-			if d >= length and j < TAPER_SAMPLES.size(): continue
-			var t: float = tapers[j] if j < TAPER_SAMPLES.size() else game.LanceTrace.taper(length)
-			var center: Vector2 = ray.origin+offset*t+direction*d
-			points.append(center-side*half*t)
-			points.append(center+side*half*t)
-		for k in range(base,points.size()-2,2):
-			indices.append_array([k,k+2,k+1,k+1,k+2,k+3])
+	# The tapered muzzle is one shape when no lane ends inside it, which leaves
+	# each lane a single straight quad.
+	var shared: bool = rays.all(func(ray): return ray.p.distance_squared_to(ray.end) > game.LanceTrace.TAPER_LENGTH*game.LanceTrace.TAPER_LENGTH)
+	if shared:
+		var half: float = rays[0].width*rays.size()*0.5
+		for j in range(TAPER_SAMPLES.size()):
+			var center: Vector2 = rays[0].origin+direction*TAPER_SAMPLES[j]
+			points.append(center-side*half*tapers[j])
+			points.append(center+side*half*tapers[j])
+		for k in range(0,points.size()-2,2): indices.append_array([k,k+2,k+1,k+1,k+2,k+3])
+		for ray in rays:
+			var edge: Vector2 = side*ray.width*0.5
+			var start: Vector2 = ray.p+direction*TAPER_SAMPLES[-1]
+			var base := points.size()
+			points.append_array([start-edge,start+edge,ray.end-edge,ray.end+edge])
+			indices.append_array([base,base+2,base+1,base+1,base+2,base+3])
+	else:
+		for ray in rays:
+			var length: float = ray.p.distance_to(ray.end)
+			if length*length < 0.01: continue
+			var offset: Vector2 = ray.p-ray.origin
+			var half: float = ray.width*0.5
+			var base := points.size()
+			for j in range(TAPER_SAMPLES.size()+1):
+				var d: float = TAPER_SAMPLES[j] if j < TAPER_SAMPLES.size() else length
+				if d >= length and j < TAPER_SAMPLES.size(): continue
+				var t: float = tapers[j] if j < TAPER_SAMPLES.size() else game.LanceTrace.taper(length)
+				var center: Vector2 = ray.origin+offset*t+direction*d
+				points.append(center-side*half*t)
+				points.append(center+side*half*t)
+			for k in range(base,points.size()-2,2):
+				indices.append_array([k,k+2,k+1,k+1,k+2,k+3])
 	if indices.is_empty(): return
 	RenderingServer.canvas_item_add_triangle_array(game.get_canvas_item(),indices,points,PackedColorArray([color]))
 

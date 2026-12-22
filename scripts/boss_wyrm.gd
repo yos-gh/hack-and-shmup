@@ -318,6 +318,13 @@ func damage_plate(game, e: Dictionary, k: int, damage: float) -> void:
 		game.sound.play_sfx("armor_break")
 		game.burst(plate_position(e,k),Color("63f5ce"),8)
 
+# Everything a player shot can hit: the head's plates and the raised links.
+func shot_zone(e: Dictionary) -> Rect2:
+	var zone := Rect2(e.p,Vector2.ZERO).grow(RING+12.0)
+	for segment in e.segments:
+		if segment.z >= 0: zone = zone.merge(Rect2(segment.p,Vector2.ZERO).grow(segment.radius))
+	return zone
+
 # Plates first, then the armoured links; the core itself is left to the normal hit test.
 func intercept_bullet(game, bullet: Dictionary) -> bool:
 	for e in game.enemies:

@@ -20,7 +20,7 @@ func check_footprint(mesh: ArrayMesh, shapes: Array) -> void:
 			check(matched,"3D battery footprint agrees with its contact hull")
 
 func check_projectile_batch(game) -> void:
-	var renderer = game.world_view.field_projectiles
+	var renderer = game.world_view.projectiles
 	var boss = game.boss.triad
 	game.bullets.clear()
 	game.player = Vector2(260,48)
@@ -31,17 +31,17 @@ func check_projectile_batch(game) -> void:
 	var before: int = hash(game.bullets)
 	var bounds := Rect2(200,0,100,100)
 	renderer.sync(game,bounds)
-	check(renderer.visible_counts == PackedInt32Array([1,1,0]),"only on-screen pearls enter their color batches")
+	check(renderer.visible_counts.slice(0,3) == PackedInt32Array([1,1,0]),"only on-screen pearls enter their color batches")
 	check(renderer.batches[0].get_instance_transform_2d(0).origin == Vector2(256,48),"batched pearl stays at its collision position")
 	check(hash(game.bullets) == before,"render culling leaves all simulation bullets unchanged")
 	game.discovered.erase(1)
 	renderer.sync(game,bounds)
-	check(renderer.visible_counts == PackedInt32Array([0,0,0]),"hidden rooms cannot leak batched projectiles")
+	check(renderer.visible_counts.slice(0,3) == PackedInt32Array([0,0,0]),"hidden rooms cannot leak batched projectiles")
 	game.discovered[1] = true
 	game.sub_weapon = 1
 	game.fire_sub(Vector2.RIGHT)
 	renderer.sync(game,bounds)
-	check(renderer.visible_counts == PackedInt32Array([0,0,0]) and game.bullets.size() == 1,"shockwave clears visible pearls without ghost instances")
+	check(renderer.visible_counts.slice(0,3) == PackedInt32Array([0,0,0]) and game.bullets.size() == 1,"shockwave clears visible pearls without ghost instances")
 	game.bullets.clear()
 	for i in range(1030): boss.emit_pearl(game,Vector2(260,48),Vector2.RIGHT,112,0,"ribbon")
 	renderer.sync(game,bounds)
@@ -52,10 +52,10 @@ func check_projectile_batch(game) -> void:
 	game.emit_shot(Vector2(260,48),Vector2.RIGHT,165,1,true)
 	game.bullets[-1]["field"] = true
 	renderer.sync(game,bounds)
-	check(renderer.visible_counts == PackedInt32Array([0,0,1]),"other bosses use the shared amber field batch")
+	check(renderer.visible_counts.slice(0,3) == PackedInt32Array([0,0,1]),"other bosses use the shared amber field batch")
 	game.bullets[-1]["guided"] = true
 	renderer.sync(game,bounds)
-	check(renderer.visible_counts == PackedInt32Array([0,0,0]),"guided shape takes precedence over field metadata")
+	check(renderer.visible_counts.slice(0,3) == PackedInt32Array([0,0,0]),"guided shape takes precedence over field metadata")
 
 func check_pressure(game, boss, e: Dictionary) -> void:
 	game.player = e.p+Vector2(-390,0)

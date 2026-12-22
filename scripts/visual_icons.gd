@@ -35,7 +35,8 @@ static func draw_wordmark(canvas: CanvasItem, center: Vector2, width: float, age
 			var ink := Color("b7ffe9") if letter!="/" else Color("ffb95e")
 			canvas.draw_polyline(points,ink.lerp(Color.WHITE,shine*0.8),2.6+shine,true)
 		index += 1
-static func draw_icon(canvas: CanvasItem, kind: String, center: Vector2, radius: float, ink: Color) -> void:
+# `canvas` is a CanvasItem or a ShapeMesh recorder.
+static func draw_icon(canvas, kind: String, center: Vector2, radius: float, ink: Color) -> void:
 	var paths: Array = []
 	match kind:
 		"skirmisher": paths = [[Vector2(-1,-0.8),Vector2(0,0),Vector2(-1,0.8)],[Vector2(0,-0.8),Vector2(1,0),Vector2(0,0.8)]]

@@ -4,6 +4,8 @@ var minimap = preload("res://scripts/minimap.gd").new()
 
 const Catalog = preload("res://scripts/combat_catalog.gd")
 const Pickups = preload("res://scripts/pickups.gd")
+const Shape = preload("res://scripts/shape_mesh.gd")
+const Icons = preload("res://scripts/visual_icons.gd")
 const CYAN := Color("63f5ce")
 const AMBER := Color("ffb95e")
 const DANGER := Color("ff647c")
@@ -12,6 +14,22 @@ const PANEL := Color("0c1824")
 # Banner typing state; presentation only.
 var banner_start := 0.0
 var banner_last := 0.0
+
+# Text waits here until its panel is down, then prints grouped by font size:
+# switching between shapes and glyph atlases would split the draw batches.
+var waiting: Dictionary = {}
+# Key caps and their positions for the current input device's help line.
+var help_text := ""
+var help_caps: Array[Dictionary] = []
+
+func print_later(p: Vector2, value: String, size: int, color: Color) -> void:
+	if not waiting.has(size): waiting[size] = []
+	waiting[size].append([p,value,color])
+
+func print_waiting(game) -> void:
+	for size in waiting:
+		for entry in waiting[size]: label_at(game,entry[0],entry[1],size,entry[2])
+	waiting.clear()
 
 # Presentation only; input and shared hit-region calculations stay on the host.
 func draw(game, screen: Vector2) -> void:
@@ -32,8 +50,8 @@ func draw(game, screen: Vector2) -> void:
 	draw_weapon(game, weapon)
 	if game.boss_floor:
 		var boss_ink: Color = game.boss.COLORS[game.boss_variant]
-		label_at(game, timer.position+Vector2(0,22), "BOSS", 25, boss_ink)
-		label_at(game, timer.position+Vector2(0,43), "NO TIME LIMIT", 12, MUTED)
+		print_later(timer.position+Vector2(0,22), "BOSS", 25, boss_ink)
+		print_later(timer.position+Vector2(0,43), "NO TIME LIMIT", 12, MUTED)
 		var fraction: float = clampf(game.boss.health(game)/maxf(game.boss_max_hp,1),0,1)
 		meter(game, Rect2(0,76,bar_width,4), fraction, boss_ink, clock)
 		if game.boss_variant == 3:
@@ -42,7 +60,7 @@ func draw(game, screen: Vector2) -> void:
 			game.draw_rect(Rect2(bar_width*split-1,72,2,12),Color(boss_ink,0.9))
 		if not game.stairs_unlocked:
 			var caption: String = "%s  %d%%" % [game.boss.NAMES[game.boss_variant], ceili(fraction*100)]
-			label_at(game, Vector2(14,96), caption, 11, Color(boss_ink,0.85))
+			print_later(Vector2(14,96), caption, 11, Color(boss_ink,0.85))
 	else:
 		var urgent: bool = game.time_left <= 5.0
 		var time_ink := DANGER if urgent else CYAN
@@ -51,15 +69,17 @@ func draw(game, screen: Vector2) -> void:
 			game.draw_colored_polygon(chamfer(timer.grow(7),8),Color(0.35,0.05,0.1,0.55+beat*0.25))
 			game.draw_polyline(closed(chamfer(timer.grow(7),8)),Color(DANGER,0.5+beat*0.5),1.5,true)
 		var seconds := "%04.1f" % game.time_left
-		label_at(game, timer.position+Vector2(0,26), seconds, 34, time_ink)
+		print_later(timer.position+Vector2(0,26), seconds, 34, time_ink)
 		var digits_width: float = game.font.get_string_size(seconds,HORIZONTAL_ALIGNMENT_LEFT,-1,34).x
-		label_at(game, timer.position+Vector2(digits_width+4,26), "s", 18, Color(time_ink,0.75))
-		label_at(game, timer.position+Vector2(0,45), "LOW TIME" if urgent else "TO DESCEND", 12, time_ink if urgent else MUTED)
+		print_later(timer.position+Vector2(digits_width+4,26), "s", 18, Color(time_ink,0.75))
+		print_later(timer.position+Vector2(0,45), "LOW TIME" if urgent else "TO DESCEND", 12, time_ink if urgent else MUTED)
 		meter(game, Rect2(0,76,bar_width,4), clampf(game.time_left / maxf(game.time_limit, 0.01),0,1), time_ink, clock)
 	draw_buffs(game)
 	draw_help(game, screen)
-	if game.debug_invincible: label_at(game, Vector2(screen.x*0.5-110,screen.y-42), "DEBUG: INVINCIBLE (F8)", 13, Color("ff91b1"))
-	if game.practice.active: label_at(game, Vector2(screen.x-240,screen.y-14),"PRACTICE" if game.controls.using_gamepad else "PRACTICE / R RETRY / B SELECT",12,CYAN)
+	if game.debug_invincible: print_later(Vector2(screen.x*0.5-110,screen.y-42), "DEBUG: INVINCIBLE (F8)", 13, Color("ff91b1"))
+	if game.practice.active: print_later(Vector2(screen.x-240,screen.y-14),"PRACTICE" if game.controls.using_gamepad else "PRACTICE / R RETRY / B SELECT",12,CYAN)
+	if layout.map.size.x > 0: minimap.draw(game,layout.map)
+	print_waiting(game)
 	if game.banner > 0: draw_banner(game, screen)
 	if game.hit_flash > 0:
 		game.draw_rect(Rect2(Vector2(4,4),screen-Vector2(8,8)),Color(1,0.3,0.35,game.hit_flash*2),false,4)
@@ -72,9 +92,6 @@ func draw(game, screen: Vector2) -> void:
 		var fade: float = (1-progress)*0.5
 		game.draw_line(Vector2(0,80+progress*25),Vector2(screen.x,80+progress*25),Color(0.39,0.96,0.81,fade),2,true)
 		game.draw_line(Vector2(0,80+progress*25),Vector2(screen.x,80+progress*25),Color(0.39,0.96,0.81,fade*0.25),9,true)
-	if layout.map.size.x > 0: minimap.draw(game,layout.map)
-	if not game.controls.using_gamepad or game.replay_input.has("cursor"):
-		draw_cursor(game, game.controls.pointer(game), clock)
 
 func draw_buffs(game) -> void:
 	var y := 112.0 if game.boss_floor else 92.0
@@ -84,52 +101,58 @@ func draw_buffs(game) -> void:
 		var ink: Color = Pickups.COLORS[kind]
 		var alpha := 0.35 if game.pickups.fading(kind) else 1.0
 		var panel := Rect2(12,y,150,34)
-		game.draw_colored_polygon(chamfer(panel,6),Color(PANEL,0.82))
-		game.draw_polyline(closed(chamfer(panel,6)),Color(ink,0.45*alpha),1,true)
-		var mark := panel.position+Vector2(16,17)
-		var diamond := PackedVector2Array([mark+Vector2(0,-7),mark+Vector2(6,0),mark+Vector2(0,7),mark+Vector2(-6,0)])
-		game.draw_colored_polygon(diamond,Color(ink,0.85*alpha))
-		label_at(game, panel.position+Vector2(30,16), Pickups.NAMES[kind], 13, Color(ink,alpha))
-		label_at(game, panel.position+Vector2(108,16), "%4.1f" % left, 13, Color(Color("eafffa"),alpha))
+		game.draw_mesh(Shape.baked(["buff",ink,alpha],func(shape): paint_buff(shape,ink,alpha)),null,Transform2D(0,panel.position))
+		print_later(panel.position+Vector2(30,16), Pickups.NAMES[kind], 13, Color(ink,alpha))
+		print_later(panel.position+Vector2(108,16), "%4.1f" % left, 13, Color(Color("eafffa"),alpha))
 		meter(game, Rect2(panel.position+Vector2(30,24),Vector2(110,3)), clampf(left/Pickups.DURATIONS[kind],0,1), Color(ink,alpha), game.presentation.clock)
 		y += 40.0
 
+static func paint_buff(shape, ink: Color, alpha: float) -> void:
+	var plate := chamfer(Rect2(0,0,150,34),6)
+	shape.draw_colored_polygon(plate,Color(PANEL,0.82))
+	shape.draw_polyline(closed(plate),Color(ink,0.45*alpha),1,true)
+	shape.draw_colored_polygon(PackedVector2Array([Vector2(16,10),Vector2(22,17),Vector2(16,24),Vector2(10,17)]),Color(ink,0.85*alpha))
+
 func draw_depth(game) -> void:
-	label_at(game, Vector2(26,24), "DLVL", 11, MUTED)
+	print_later(Vector2(26,24), "DLVL", 11, MUTED)
 	var depth := "%02d" % game.floor_number
-	label_at(game, Vector2(24,62), depth, 42, Color("eafffa"))
+	print_later(Vector2(24,62), depth, 42, Color("eafffa"))
 	var x: float = 32+game.font.get_string_size(depth,HORIZONTAL_ALIGNMENT_LEFT,-1,42).x
-	label_at(game, Vector2(x,40), "KILLS", 10, MUTED)
-	label_at(game, Vector2(x+38,40), str(game.kills), 13, Color("c9dbe3"))
-	label_at(game, Vector2(x,58), "RETRY", 10, MUTED)
-	label_at(game, Vector2(x+38,58), str(game.deaths), 13, Color("c9dbe3") if game.deaths == 0 else Color("ff9fae"))
+	print_later(Vector2(x,40), "KILLS", 10, MUTED)
+	print_later(Vector2(x+38,40), str(game.kills), 13, Color("c9dbe3"))
+	print_later(Vector2(x,58), "RETRY", 10, MUTED)
+	print_later(Vector2(x+38,58), str(game.deaths), 13, Color("c9dbe3") if game.deaths == 0 else Color("ff9fae"))
 
 func draw_weapon(game, weapon: Rect2) -> void:
 	var ready: bool = game.sub_cd <= 0
 	var weapon_ink := CYAN if ready else AMBER
-	var plate := chamfer(Rect2(weapon.position-Vector2(10,4),weapon.size+Vector2(20,8)),10)
-	game.draw_colored_polygon(plate,Color(PANEL,0.9))
-	game.draw_polyline(closed(plate),Color(weapon_ink,0.45 if ready else 0.28),1.2,true)
+	var selected: int = game.sub_weapon
+	game.draw_mesh(Shape.baked(["weapon",weapon.size,selected,ready],func(shape): paint_weapon(shape,weapon.size,selected,weapon_ink,ready)),null,Transform2D(0,weapon.position))
 	var fraction := cooldown_fraction(game)
-	var hub: Vector2 = weapon.position+Vector2(15,22)
-	game.draw_arc(hub,17,0,TAU,40,Color(weapon_ink,0.18),2,true)
-	game.draw_arc(hub,17,-PI/2,-PI/2+TAU*fraction,40,weapon_ink,2,true)
-	draw_weapon_icon(game, hub, game.sub_weapon, weapon_ink)
+	game.draw_arc(weapon.position+HUB,17,-PI/2,-PI/2+TAU*fraction,40,weapon_ink,2,true)
 	var wide: bool = weapon.size.x >= 250
-	label_at(game, weapon.position+Vector2(42,23), Catalog.WEAPONS[game.sub_weapon].title, 24 if wide else 18, weapon_ink)
+	print_later(weapon.position+Vector2(42,23), Catalog.WEAPONS[game.sub_weapon].title, 24 if wide else 18, weapon_ink)
 	var secondary_key: String = "RB" if game.controls.using_gamepad else "RMB"
-	label_at(game, weapon.position+Vector2(42,40), secondary_key + " / READY" if ready else "WAIT %.1fs" % game.sub_cd, 12, MUTED)
-	if wide:
-		# Loadout pips: which of the three sub weapons is selected.
-		for i in range(3):
-			var pip: Vector2 = weapon.position+Vector2(weapon.size.x-44+i*16,18)
-			var diamond := PackedVector2Array([pip+Vector2(0,-5),pip+Vector2(5,0),pip+Vector2(0,5),pip+Vector2(-5,0)])
-			if i == game.sub_weapon: game.draw_colored_polygon(diamond,weapon_ink)
-			else: game.draw_polyline(closed(diamond),Color(MUTED,0.7),1,true)
+	print_later(weapon.position+Vector2(42,40), secondary_key + " / READY" if ready else "WAIT %.1fs" % game.sub_cd, 12, MUTED)
 	var track := Rect2(weapon.position+Vector2(0,50),Vector2(weapon.size.x,4))
 	game.draw_rect(track,Color("1a2c3a"))
 	game.draw_rect(Rect2(track.position,Vector2(track.size.x*fraction,track.size.y)),weapon_ink)
 	for x in range(10,int(track.size.x),10): game.draw_rect(Rect2(track.position+Vector2(x,0),Vector2(1,track.size.y)),Color(PANEL,0.9))
+
+# The panel, dial, icon and loadout pips only change with the weapon and its state.
+const HUB := Vector2(15,22)
+static func paint_weapon(shape, size: Vector2, selected: int, ink: Color, ready: bool) -> void:
+	var plate := chamfer(Rect2(-Vector2(10,4),size+Vector2(20,8)),10)
+	shape.draw_colored_polygon(plate,Color(PANEL,0.9))
+	shape.draw_polyline(closed(plate),Color(ink,0.45 if ready else 0.28),1.2,true)
+	shape.draw_arc(HUB,17,0,TAU,40,Color(ink,0.18),2,true)
+	Icons.draw_icon(shape,Icons.WEAPONS[selected],HUB,10,ink)
+	if size.x < 250: return
+	for i in range(3):
+		var pip := Vector2(size.x-44+i*16,18)
+		var diamond := PackedVector2Array([pip+Vector2(0,-5),pip+Vector2(5,0),pip+Vector2(0,5),pip+Vector2(-5,0)])
+		if i == selected: shape.draw_colored_polygon(diamond,ink)
+		else: shape.draw_polyline(closed(diamond),Color(MUTED,0.7),1,true)
 
 func meter(game, rect: Rect2, fraction: float, ink: Color, clock: float) -> void:
 	game.draw_rect(rect,Color(ink,0.10))
@@ -149,21 +172,26 @@ func draw_help(game, screen: Vector2) -> void:
 	gradient_rect(game, Rect2(0,screen.y-40,screen.x,40), Color(0.03,0.07,0.1,0.8), Color(0.012,0.027,0.05,0.95))
 	game.draw_line(Vector2(0,screen.y-40),Vector2(screen.x,screen.y-40),Color(0.25,0.55,0.62,0.45),1)
 	var help := "LS / DPAD  MOVE     RS  AIM     A / LB  FIRE     RB  SUB WEAPON     LT / RT  SWITCH     B  PAUSE" if game.controls.using_gamepad else "WASD  MOVE     LMB  MACHINE GUN     RMB  SUB WEAPON     Q/E / WHEEL  SWITCH     ESC  PAUSE     M  AUDIO     L  DISPLAY"
-	# Keycap chips: "KEY  ACTION" pairs separated by wide gaps.
-	var x := 22.0
+	if help != help_text: lay_out_help(game,help)
 	var baseline: float = screen.y-15
-	for entry in help.split("     "):
-		var split: int = entry.find("  ")
-		var key: String = entry.substr(0,split)
-		var action: String = entry.substr(split+2)
-		var key_width: float = game.body_font.get_string_size(key,HORIZONTAL_ALIGNMENT_LEFT,-1,12).x
-		var chip := Rect2(x,baseline-13,key_width+12,18)
+	for cap in help_caps:
+		var chip := Rect2(cap.x,baseline-13,cap.width,18)
 		game.draw_rect(chip,Color(0.1,0.2,0.26,0.9))
 		game.draw_rect(chip,Color(0.35,0.7,0.72,0.55),false,1)
-		label_at(game, Vector2(x+6,baseline), key, 12, Color("dff7f2"))
-		x += chip.size.x+6
-		label_at(game, Vector2(x,baseline), action, 12, Color("93a8ba"))
-		x += game.body_font.get_string_size(action,HORIZONTAL_ALIGNMENT_LEFT,-1,12).x+18
+		print_later(Vector2(cap.x+6,baseline),cap.key,12,Color("dff7f2"))
+		print_later(Vector2(cap.x+cap.width+6,baseline),cap.action,12,Color("93a8ba"))
+
+# Keycap chips: "KEY  ACTION" pairs separated by wide gaps.
+func lay_out_help(game, help: String) -> void:
+	help_text = help
+	help_caps.clear()
+	var x := 22.0
+	for entry in help.split("     "):
+		var split: int = entry.find("  ")
+		var cap := {"x":x,"key":entry.substr(0,split),"action":entry.substr(split+2)}
+		cap["width"] = game.body_font.get_string_size(cap.key,HORIZONTAL_ALIGNMENT_LEFT,-1,12).x+12
+		x += cap.width+6+game.body_font.get_string_size(cap.action,HORIZONTAL_ALIGNMENT_LEFT,-1,12).x+18
+		help_caps.append(cap)
 
 func draw_banner(game, screen: Vector2) -> void:
 	var text: String = ("BOSS DEFEATED / DESCEND" if game.stairs_unlocked else game.boss.NAMES[game.boss_variant]) if game.boss_floor else "FIND THE STAIRS. KEEP DESCENDING."
@@ -192,13 +220,13 @@ func glitch_title(game, screen: Vector2, y: float, text: String, size: int, ink:
 	game.draw_string(game.font, origin+Vector2(split,0), text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, Color(1,0.1,0.3,ink.a*0.6))
 	game.draw_string(game.font, origin, text, HORIZONTAL_ALIGNMENT_LEFT, -1, size, ink)
 
-func draw_cursor(game, mouse: Vector2, clock: float) -> void:
+func draw_cursor(canvas: CanvasItem, mouse: Vector2, clock: float) -> void:
 	var spin: float = clock*1.2
 	for i in range(4):
 		var axis := Vector2.from_angle(spin+i*PI/2)
-		game.draw_line(mouse+axis*6,mouse+axis*12,CYAN,1.6,true)
-	game.draw_arc(mouse, 8, 0, TAU, 20, Color(CYAN,0.35), 1, true)
-	game.draw_circle(mouse, 1.5, Color.WHITE)
+		canvas.draw_line(mouse+axis*6,mouse+axis*12,CYAN,1.6,true)
+	canvas.draw_arc(mouse, 8, 0, TAU, 20, Color(CYAN,0.35), 1, true)
+	canvas.draw_circle(mouse, 1.5, Color.WHITE)
 
 func draw_title(game, screen: Vector2) -> void:
 	pass # Menu Controls own title and practice presentation.
@@ -232,9 +260,6 @@ func hud_layout(screen: Vector2) -> Dictionary:
 func cooldown_fraction(game) -> float:
 	if game.sub_cd <= 0: return 1.0
 	return clampf(1.0-game.sub_cd/maxf(game.sub_cd_total,0.001),0,1)
-
-func draw_weapon_icon(game, origin: Vector2, weapon: int, ink: Color) -> void:
-	preload("res://scripts/visual_icons.gd").draw_icon(game,preload("res://scripts/visual_icons.gd").WEAPONS[weapon],origin,10,ink)
 
 static func chamfer(rect: Rect2, cut: float) -> PackedVector2Array:
 	return PackedVector2Array([rect.position+Vector2(cut,0),Vector2(rect.end.x,rect.position.y),Vector2(rect.end.x,rect.end.y-cut),rect.end-Vector2(cut,0),Vector2(rect.position.x,rect.end.y),rect.position+Vector2(0,cut)])

@@ -6,6 +6,14 @@ const MobVisuals = preload("res://scripts/mob_visuals.gd")
 const Background = preload("res://scripts/background_style.gd")
 const Glyph = preload("res://scripts/glyph_meshes.gd")
 const Pickups = preload("res://scripts/pickups.gd")
+const FLOOR_KEYS := ["bg_lower","bg_core","bg_shell","bg_strut","wall_mask","floor","contact","wall_v","wall_h"]
+# Solid glyphs that carry a neon wire outline as the mesh's second surface.
+const WIRED_KEYS := ["square","chaser","ring","sniper","player_barrel","flanker","interceptor","pickup"]
+
+const CHASER_INK := Color("f3637a")
+const SNIPER_INK := Color("ffb95e")
+const SHIELD_INK := Color("ad8fff")
+const FLASH_INK := Color("fff4dd")
 
 # Presentation-only orthographic XY scene: one world unit equals one screen pixel.
 # +Z adds depth without moving the projected hit position. No 3D physics nodes.
@@ -13,25 +21,33 @@ var viewport := SubViewport.new()
 var camera := Camera3D.new()
 var stage := Node3D.new()
 var batches: Dictionary = {}
-var wire_batches: Dictionary = {}
+var floor_batches = preload("res://scripts/floor_batches.gd").new()
 var warm_frames := 3
+var shown_tick := -1
 var cached_floor := -1
 var cached_discovery := 0
 var active := true
 var applied_pitch := -1.0
+var pitch_slope := 0.0
 var max_sync_ms := 0.0
 var last_rebuild_ms := 0.0
 var floor_entries: Dictionary = {}
-var recording_floor := false
 var floor_updates: Dictionary = {}
 var shown_rooms: Dictionary = {}
 var floor_material: ShaderMaterial
 var ripple_uniform := PackedVector4Array()
+var ripple_widths := PackedFloat32Array()
+var ripple_count := 0
 var light := false
+# Decorative depth leans sideways only while the camera looks straight down.
+var slanted_materials: Array[ShaderMaterial] = []
 
 func _ready() -> void:
+	ripple_uniform.resize(8)
+	ripple_widths.resize(8)
+	ripple_widths.fill(1.0)
 	viewport.own_world_3d = true
-	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	viewport.msaa_3d = Viewport.MSAA_2X
 	add_child(viewport)
 	viewport.add_child(stage)
@@ -96,74 +112,76 @@ func _ready() -> void:
 	make_batch("pickup", Glyph.crystal())
 	sync(get_parent())
 
+static func is_wired(key: String) -> bool:
+	return key in WIRED_KEYS or key.begins_with("boss_") or key.begins_with("triad_") or key.begins_with("citadel_") or key.begins_with("wyrm_")
+
 func make_batch(key: String, mesh: Mesh) -> void:
-	var material := StandardMaterial3D.new()
-	material.vertex_color_use_as_albedo = true
-	material.roughness = 0.65
-	material.metallic = 0.15
-	if key in ["floor", "contact", "wall_mask", "pit"]: material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	var instance := MultiMeshInstance3D.new()
-	instance.material_override = material
-	if key in ["square","player_barrel","chaser","flanker","interceptor","pickup"] or key.begins_with("boss_") or key.begins_with("triad_") or key.begins_with("citadel_") or key.begins_with("wyrm_"):
-		var glyph_surface := ShaderMaterial.new()
-		glyph_surface.shader = preload("res://scripts/glyph_surface.gdshader")
-		instance.material_override = glyph_surface
-	if key in ["ring", "sniper"]:
-		var iris := ShaderMaterial.new()
-		iris.shader = preload("res://scripts/triangular_iris.gdshader") if key == "sniper" else preload("res://scripts/sniper_iris.gdshader")
-		instance.material_override = iris
-	if key == "floor":
-		floor_material = ShaderMaterial.new()
-		floor_material.shader = preload("res://scripts/background_floor.gdshader")
-		instance.material_override = floor_material
-	if key in ["wall_v","wall_h"]: material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	if key.begins_with("bg_"):
-		var glass := ShaderMaterial.new()
-		glass.shader = preload("res://scripts/background_glass.gdshader")
-		instance.material_override = glass
-	if key in ["bg_strut","wall_v","wall_h"]:
-		var edge := ShaderMaterial.new()
-		edge.shader = preload("res://scripts/background_edge.gdshader")
-		edge.set_shader_parameter("boundary",key != "bg_strut")
-		instance.material_override = edge
-	if key == "bg_shell": instance.material_override.set_shader_parameter("front_shell",true)
-	if key in ["bg_shell","bg_core","bg_lower"]: instance.material_override.set_shader_parameter("two_sided",true)
-	# Transparent batches sort as layers, not by their aggregate AABB center.
-	# Camera pitch must never move glass flooring in front of combat glyphs.
-	if key.begins_with("bg_"): instance.material_override.render_priority = {"bg_lower":-50,"bg_core":-40,"bg_shell":-35,"bg_strut":-30}[key]
-	elif key in ["wall_v","wall_h"]: instance.material_override.render_priority = -10
-	elif key == "floor": instance.material_override.render_priority = -20
-	elif key not in ["wall_v","wall_h","contact"]: instance.material_override.render_priority = 10
 	instance.multimesh = MultiMesh.new()
 	instance.multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	instance.multimesh.use_colors = true
-	instance.multimesh.use_custom_data = true
-	instance.multimesh.mesh = mesh
-	if not key.begins_with("bg_") and key not in ["floor","contact","wall_mask","wall_v","wall_h"]: instance.multimesh.instance_count = 128
+	instance.multimesh.use_custom_data = key not in FLOOR_KEYS
+	var material := body_material(key)
+	# Transparent batches sort as layers, not by their aggregate AABB center.
+	# Camera pitch must never move glass flooring in front of combat glyphs.
+	material.render_priority = {"bg_lower":-50,"bg_core":-40,"bg_shell":-35,"bg_strut":-30,"floor":-20,"wall_v":-10,"wall_h":-10,"contact":0,"actor_core":0}.get(key,10)
+	if is_wired(key):
+		# Body and outline share one instance list, so each glyph uploads once.
+		var wired := ArrayMesh.new()
+		wired.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,mesh.surface_get_arrays(0))
+		wired.surface_set_material(0,material)
+		preload("res://scripts/glyph_wire.gd").add_surface(wired,mesh)
+		wired.surface_set_material(1,wire_material(key))
+		instance.multimesh.mesh = wired
+	else:
+		instance.material_override = material
+		instance.multimesh.mesh = mesh
+	if key in FLOOR_KEYS:
+		# The view rectangle already culls these; skip the engine's bounds scan.
+		instance.multimesh.custom_aabb = AABB(Vector3.ONE*-100000,Vector3.ONE*200000)
+		floor_batches.add(key,instance.multimesh)
+	else: instance.multimesh.instance_count = 128
 	stage.add_child(instance)
 	batches[key] = instance.multimesh
-	# Boss crystals use the faceted glass + wire look; only mob cores stay flat.
-	if key == "actor_core":
-		var core_material := StandardMaterial3D.new()
-		core_material.vertex_color_use_as_albedo = true
-		core_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		instance.material_override = core_material
-	elif key in ["square","chaser","ring","sniper","player_barrel","flanker","interceptor","pickup"] or key.begins_with("boss_") or key.begins_with("triad_") or key.begins_with("citadel_") or key.begins_with("wyrm_"):
-		var wire := MultiMeshInstance3D.new()
-		var wire_material := ShaderMaterial.new()
-		wire_material.shader = preload("res://scripts/glyph_wire.gdshader")
-		wire_material.set_shader_parameter("opening_mode",1 if key == "ring" else (2 if key == "sniper" else 0))
-		wire_material.render_priority = 12
-		wire.material_override = wire_material
-		wire.multimesh = MultiMesh.new()
-		wire.multimesh.transform_format = MultiMesh.TRANSFORM_3D
-		wire.multimesh.use_colors = true
-		wire.multimesh.use_custom_data = true
-		wire.multimesh.mesh = preload("res://scripts/glyph_wire.gd").build(mesh)
-		wire.multimesh.instance_count = 128
-		stage.add_child(wire)
-		wire_batches[key] = wire.multimesh
-		batches[key+"_wire"] = wire.multimesh
+
+func body_material(key: String) -> Material:
+	var shaded := ShaderMaterial.new()
+	match key:
+		"floor":
+			shaded.shader = preload("res://scripts/background_floor.gdshader")
+			floor_material = shaded
+			return shaded
+		"bg_lower","bg_core","bg_shell":
+			shaded.shader = preload("res://scripts/background_glass.gdshader")
+			shaded.set_shader_parameter("front_shell",key == "bg_shell")
+			slanted_materials.append(shaded)
+			return shaded
+		"bg_strut","wall_v","wall_h":
+			shaded.shader = preload("res://scripts/background_edge.gdshader")
+			shaded.set_shader_parameter("boundary",key != "bg_strut")
+			slanted_materials.append(shaded)
+			return shaded
+		"sniper":
+			shaded.shader = preload("res://scripts/triangular_iris.gdshader")
+			return shaded
+		"ring":
+			shaded.shader = preload("res://scripts/sniper_iris.gdshader")
+			return shaded
+	if is_wired(key):
+		shaded.shader = preload("res://scripts/glyph_surface.gdshader")
+		return shaded
+	# Room masks, floor contacts, pits and mob cores are flat unlit colour.
+	var flat := StandardMaterial3D.new()
+	flat.vertex_color_use_as_albedo = true
+	flat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return flat
+
+func wire_material(key: String) -> ShaderMaterial:
+	var material := ShaderMaterial.new()
+	material.shader = preload("res://scripts/glyph_wire.gdshader")
+	material.set_shader_parameter("opening_mode",1 if key == "ring" else (2 if key == "sniper" else 0))
+	material.render_priority = 12
+	return material
 
 func beveled_square(top_ratio: Vector2 = Vector2(0.73,0.73)) -> ArrayMesh:
 	var surface := SurfaceTool.new()
@@ -276,42 +294,60 @@ func sync_bosses(game) -> void:
 	for key in parts: upload(key,parts[key])
 
 func chaser_entry(point: Vector2, heading: Vector2, scale_value: Vector3, color: Color, height: float) -> Dictionary:
-	var value := entry(point, scale_value, color, height)
-	value.transform.basis = Basis(Vector3.BACK, -heading.angle()) * Basis.from_scale(scale_value)
-	return value
+	return {"transform":glyph_transform(point,heading,scale_value,height),"color":color,"warning":0.0}
+
+# Local +X points along the heading, +Z toward the camera.
+func glyph_transform(point: Vector2, heading: Vector2, scale_value: Vector3, height: float) -> Transform3D:
+	var axis := heading.normalized() if heading != Vector2.ZERO else Vector2.RIGHT
+	return Transform3D(Vector3(axis.x,-axis.y,0)*scale_value.x,Vector3(axis.y,axis.x,0)*scale_value.y,Vector3(0,0,scale_value.z),lifted_point(point,height))
+
+# Keep raised actor origins over their tactical anchors; mesh thickness remains 3D.
+func lifted_point(point: Vector2, height: float) -> Vector3:
+	return Vector3(point.x,-point.y-pitch_slope*maxf(height,0.0),height)
 
 func project_point(point: Vector2, height: float = 0.0) -> Vector3:
 	return Vector3(point.x, -point.y, height)
 
 func entry(point: Vector2, scale_value: Vector3, color: Color, height: float = 0.0, ring: bool = false, warning: float = 0.0) -> Dictionary:
 	var basis := Basis(Vector3.RIGHT, PI/2) if ring else Basis.IDENTITY
-	var origin := project_point(point,height)
-	# Keep raised actor origins over their tactical anchors; mesh thickness remains 3D.
-	origin.y -= tan(deg_to_rad(get_parent().view_pitch_degrees))*maxf(height,0.0)
-	return {"transform": Transform3D(basis.scaled(scale_value), origin), "color": color, "warning": warning}
+	return {"transform": Transform3D(basis.scaled(scale_value), lifted_point(point,height)), "color": color, "warning": warning}
 
 func upload(key: String, entries: Array) -> void:
-	if recording_floor: floor_entries[key] = entries
-	_upload_mesh(batches[key],entries)
-	if wire_batches.has(key): _upload_mesh(wire_batches[key],entries)
+	if key in FLOOR_KEYS:
+		floor_entries[key] = entries
+		floor_batches.store(key,entries)
+		return
+	begin(key,entries.size())
+	for item in entries: put(key,item.transform,item.color,item.warning,item.get("line",0.0))
+	finish(key)
 
-func _upload_mesh(mesh: MultiMesh, entries: Array) -> void:
-	if mesh.instance_count < entries.size():
-		mesh.instance_count = maxi(entries.size(), mesh.instance_count*2)
-	mesh.visible_instance_count = entries.size()
-	if entries.is_empty() and warm_frames>0 and get_parent().title_screen:
-		if mesh.instance_count == 0: mesh.instance_count = 1
-		mesh.visible_instance_count = 1
+# Direct glyph writes: begin with the most instances the batch may need, put each
+# one, then finish. No per-instance dictionaries for crowds.
+var written: Dictionary = {}
+var glyph_clock := 0.0
+
+func begin(key: String, most: int) -> void:
+	var mesh: MultiMesh = batches[key]
+	if mesh.instance_count < most: mesh.instance_count = maxi(most,mesh.instance_count*2)
+	written[key] = 0
+
+func put(key: String, transform: Transform3D, color: Color, warning: float = 0.0, line: float = 0.0) -> void:
+	var mesh: MultiMesh = batches[key]
+	var index: int = written[key]
+	mesh.set_instance_transform(index,transform)
+	mesh.set_instance_color(index,color)
+	mesh.set_instance_custom_data(index,Color(warning,glyph_clock,line,0))
+	written[key] = index+1
+
+func finish(key: String) -> void:
+	var mesh: MultiMesh = batches[key]
+	var count: int = written[key]
+	if count == 0 and warm_frames > 0 and get_parent().title_screen:
+		# Compile every glyph pipeline behind the title, not during the first fight.
+		count = 1
 		mesh.set_instance_transform(0,Transform3D(Basis.from_scale(Vector3.ZERO),Vector3.ZERO))
 		mesh.set_instance_color(0,Color.TRANSPARENT)
-	if entries.is_empty(): return
-	var clock: float = get_parent().presentation.clock
-	var custom := mesh.use_custom_data
-	for i in range(entries.size()):
-		var item: Dictionary = entries[i]
-		mesh.set_instance_transform(i, item.transform)
-		mesh.set_instance_color(i, item.color)
-		if custom: mesh.set_instance_custom_data(i, Color(item.warning, clock, item.get("line",0.0), 0))
+	if mesh.visible_instance_count != count: mesh.visible_instance_count = count
 
 func set_light(value: bool) -> void:
 	light = value
@@ -320,15 +356,21 @@ func set_light(value: bool) -> void:
 func set_active(value: bool) -> void:
 	active = value
 	set_process(value)
-	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if value else SubViewport.UPDATE_DISABLED
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if value else SubViewport.UPDATE_DISABLED
 	if value: sync(get_parent())
 
+# The scene only changes in physics ticks. On a faster display the frames between
+# two ticks show the finished 3D image and 2D commands again.
 func _process(_delta: float) -> void:
-	if not active: return
+	var tick := Engine.get_physics_frames()
+	if not active or tick == shown_tick: return
+	shown_tick = tick
+	refresh()
+
+func refresh() -> void:
 	warm_frames = maxi(0,warm_frames-1)
-	var game = get_parent()
-	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	sync(game)
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	sync(get_parent())
 
 func sync(game) -> void:
 	var started := Time.get_ticks_usec()
@@ -336,14 +378,14 @@ func sync(game) -> void:
 	viewport.size = Vector2i(screen)
 	camera.size = screen.y
 	var pitch := deg_to_rad(game.view_pitch_degrees)
+	pitch_slope = tan(pitch)
+	glyph_clock = game.presentation.clock
 	camera.rotation = Vector3(pitch,0,0)
 	camera.position = project_point(game.view_origin())+Vector3(0,-sin(pitch),cos(pitch))*1500
 	if game.title_screen: camera.position.x += sin(game.presentation.clock*0.12)*70
 	if applied_pitch != game.view_pitch_degrees:
 		applied_pitch = game.view_pitch_degrees
-		for child in stage.get_children():
-			if child is MultiMeshInstance3D and child.multimesh in [batches.bg_shell,batches.bg_core,batches.bg_strut,batches.bg_lower,batches.wall_v,batches.wall_h]:
-				child.material_override.set_shader_parameter("depth_slant",Vector2(0.45,-0.30) if pitch == 0 else Vector2.ZERO)
+		for material in slanted_materials: material.set_shader_parameter("depth_slant",Vector2(0.45,-0.30) if pitch == 0 else Vector2.ZERO)
 	sync_floor_motion(game)
 	var discovery: int = hash(game.discovered)
 	if cached_floor != game.floor_revision:
@@ -353,82 +395,96 @@ func sync(game) -> void:
 	elif cached_discovery != discovery:
 		refresh_discovery(game)
 		cached_discovery = discovery
-	var squares: Array = []
-	var rings: Array = []
-	var chasers: Array = []
-	var snipers: Array = []
-	var flankers: Array = []
-	var interceptors: Array = []
-	var actor_cores: Array = []
-	var world_screen: Vector2 = screen/game.view_scale()
-	var bounds := Rect2(game.view_origin()-world_screen*0.5-Vector2(64,64), world_screen+Vector2(128,128))
+	# Deck panels sink to -176 and lean with the pitch or the straight-down slant.
+	var visible_size: Vector2 = screen/game.view_scale()
+	var origin := Vector2(camera.position.x,game.view_origin().y)
+	floor_batches.show(Rect2(origin-visible_size*0.5,visible_size).grow(64.0+180.0*maxf(pitch_slope,0.45)))
+	sync_mobs(game,Rect2(origin-visible_size*0.5,visible_size).grow(64))
+	sync_player(game)
+	sync_pickups(game,Rect2(origin-visible_size*0.5,visible_size).grow(64))
+	sync_bosses(game)
+	game.queue_redraw()
+	max_sync_ms = maxf(max_sync_ms, (Time.get_ticks_usec()-started)/1000.0)
+
+func sync_mobs(game, bounds: Rect2) -> void:
+	var population: int = game.enemies.size()
+	for key in ["actor_core","sniper","flanker","interceptor"]: begin(key,population)
+	for key in ["square","chaser"]: begin(key,population*2)
 	for enemy in game.enemies:
-		if not bounds.has_point(enemy.p) or enemy.hp <= 0 or not Catalog.is_mob(enemy.kind) or not game.attack_open(enemy.p): continue
+		var p: Vector2 = enemy.p
+		if not bounds.has_point(p) or enemy.hp <= 0 or not Catalog.is_mob(enemy.kind) or not game.attack_open(p): continue
 		var warning: float = game.attack_warning(enemy)
-		var core_ink := Color("f3637a") if enemy.kind == Catalog.Enemy.CHASER else (Color("ffb95e") if enemy.kind == Catalog.Enemy.SNIPER else Color("ad8fff"))
-		if enemy.kind in [Catalog.Enemy.FLANKER,Catalog.Enemy.INTERCEPTOR]: core_ink = MobVisuals.ink(enemy.kind)
-		var core_pos: Vector2 = enemy.p-enemy.dir*8 if enemy.kind == Catalog.Enemy.SNIPER else enemy.p
-		actor_cores.append(chaser_entry(core_pos,enemy.dir,Vector3(2.6,2.6,3),core_ink.lerp(Color.WHITE,warning*0.7),5))
-		if enemy.kind == Catalog.Enemy.SNIPER:
-			var facing: Vector2 = (game.player-enemy.p).normalized() if enemy.active else enemy.dir
-			var shell := chaser_entry(enemy.p, facing, Vector3(10.8,10.8,7), Color("ffb95e").lerp(Color("fff4dd"), maxf(warning,game.boss.shot_flash(game,enemy.p))), 3)
-			shell.warning = warning
-			snipers.append(shell)
-		elif enemy.kind == Catalog.Enemy.CHASER:
-			var heading := chaser_heading(game, enemy)
-			chasers.append(chaser_entry(enemy.p, heading, Vector3(11,11,2), Color("582536"), 1))
-			chasers.append(chaser_entry(enemy.p, heading, Vector3(10.56,10.56,5), Color("f3637a"), 3))
-		elif enemy.kind in [Catalog.Enemy.FLANKER,Catalog.Enemy.INTERCEPTOR]:
-			var shell := chaser_entry(enemy.p,enemy.dir,Vector3(12,12,5),core_ink,3)
-			if enemy.kind == Catalog.Enemy.FLANKER: flankers.append(shell)
-			else: interceptors.append(shell)
-		else:
-			var radius: float = 12.0-warning*2.0
-			var color := Color("ad8fff").lerp(Color("fff4dd"), warning)
-			# A quiet chassis and raised inset plate retain the original footprint.
-			squares.append(chaser_entry(enemy.p, enemy.dir, Vector3(radius,radius,2), color.darkened(0.65), 1))
-			squares.append(chaser_entry(enemy.p, enemy.dir, Vector3(radius*0.88,radius*0.88,5), color, 4))
-	var barrels: Array = []
+		var facing: Vector2 = enemy.dir
+		var ink := SHIELD_INK
+		var core := p
+		match enemy.kind:
+			Catalog.Enemy.CHASER:
+				ink = CHASER_INK
+				var heading := chaser_heading(game,enemy)
+				put("chaser",glyph_transform(p,heading,Vector3(11,11,2),1),Color("582536"))
+				put("chaser",glyph_transform(p,heading,Vector3(10.56,10.56,5),3),CHASER_INK)
+			Catalog.Enemy.SNIPER:
+				ink = SNIPER_INK
+				core = p-facing*8
+				var heading: Vector2 = (game.player-p).normalized() if enemy.active else facing
+				put("sniper",glyph_transform(p,heading,Vector3(10.8,10.8,7),3),SNIPER_INK.lerp(FLASH_INK,maxf(warning,game.boss.shot_flash(game,p))),warning)
+			Catalog.Enemy.FLANKER, Catalog.Enemy.INTERCEPTOR:
+				ink = MobVisuals.ink(enemy.kind)
+				put("flanker" if enemy.kind == Catalog.Enemy.FLANKER else "interceptor",glyph_transform(p,facing,Vector3(12,12,5),3),ink)
+			_:
+				# A quiet chassis and raised inset plate retain the original footprint.
+				var radius: float = 12.0-warning*2.0
+				var color := SHIELD_INK.lerp(FLASH_INK,warning)
+				put("square",glyph_transform(p,facing,Vector3(radius,radius,2),1),color.darkened(0.65))
+				put("square",glyph_transform(p,facing,Vector3(radius*0.88,radius*0.88,5),4),color)
+		put("actor_core",glyph_transform(core,facing,Vector3(2.6,2.6,3),5),ink.lerp(Color.WHITE,warning*0.7))
+	for key in ["actor_core","sniper","flanker","interceptor","square","chaser"]: finish(key)
+
+func sync_player(game) -> void:
+	begin("ring",1)
+	begin("player_barrel",4)
 	if game.grace <= 0 or fmod(game.grace, 0.16) < 0.1:
 		var hull := Color("63f5ce")
 		if game.pickups.invincible() and not game.pickups.fading(Pickups.Kind.PHASE):
-			hull = hull.lerp(Pickups.COLORS[Pickups.Kind.PHASE],0.55+0.25*sin(game.presentation.clock*9.0))
-		rings.append(entry(game.player, Vector3(12,12,7), hull, 7, true))
+			hull = hull.lerp(Pickups.COLORS[Pickups.Kind.PHASE],0.55+0.25*sin(glyph_clock*9.0))
+		put("ring",entry(game.player,Vector3(12,12,7),hull,7,true).transform,hull)
 		var aim: Vector2 = game.controls.aim(game)
 		for side in [-1.0,1.0]:
-			barrels.append(chaser_entry(game.player+aim*14+aim.orthogonal()*side*3.5,aim,Vector3(5,1.25,2),Color("3ba88f"),7))
+			put("player_barrel",glyph_transform(game.player+aim*14+aim.orthogonal()*side*3.5,aim,Vector3(5,1.25,2),7),Color("3ba88f"))
 		if game.pickups.spread():
 			# Two splayed side barrels show the three-way fan.
 			var ink: Color = Pickups.COLORS[Pickups.Kind.SPREAD]
 			for side in [-1.0,1.0]:
 				var splay: Vector2 = aim.rotated(side*Pickups.SPREAD_ANGLE*2.0)
-				barrels.append(chaser_entry(game.player+splay*13+aim.orthogonal()*side*7.0,splay,Vector3(4,1.1,2),ink.darkened(0.25),7))
-	var crystals: Array = []
+				put("player_barrel",glyph_transform(game.player+splay*13+aim.orthogonal()*side*7.0,splay,Vector3(4,1.1,2),7),ink.darkened(0.25))
+	finish("ring")
+	finish("player_barrel")
+
+func sync_pickups(game, bounds: Rect2) -> void:
+	begin("pickup",game.pickups.items.size())
 	for item in game.pickups.items:
 		if not bounds.has_point(item.p) or not item_visible(game,item): continue
-		var spin: float = game.presentation.clock*1.8+item.p.x*0.02
-		var lift: float = 8.0+sin(game.presentation.clock*3.0+item.p.y*0.05)*2.5
-		crystals.append(chaser_entry(item.p,Vector2.from_angle(spin),Vector3(10,10,19),Pickups.COLORS[item.kind],lift))
-	upload("pickup",crystals)
-	upload("actor_core",actor_cores)
-	upload("player_barrel", barrels)
-	upload("square", squares)
-	upload("chaser", chasers)
-	upload("sniper", snipers)
-	upload("flanker",flankers)
-	upload("interceptor",interceptors)
-	upload("ring", rings)
-	sync_bosses(game)
-	game.queue_redraw()
-	max_sync_ms = maxf(max_sync_ms, (Time.get_ticks_usec()-started)/1000.0)
+		var spin: float = glyph_clock*1.8+item.p.x*0.02
+		var lift: float = 8.0+sin(glyph_clock*3.0+item.p.y*0.05)*2.5
+		put("pickup",glyph_transform(item.p,Vector2.from_angle(spin),Vector3(10,10,19),lift),Pickups.COLORS[item.kind])
+	finish("pickup")
 
+# Each ring's front and fade for this frame; the shader only shades its band.
 func sync_floor_motion(game) -> void:
 	var fx = game.presentation
-	ripple_uniform.resize(8)
-	for i in range(8): ripple_uniform[i] = fx.ripples[i] if i < fx.ripples.size() else Vector4.ZERO
-	floor_material.set_shader_parameter("clock",fx.clock)
+	var count: int = fx.ripples.size()
+	if count != ripple_count:
+		ripple_count = count
+		floor_material.set_shader_parameter("ripple_count",count)
+	if count == 0: return
+	for i in range(count):
+		var ring: Vector4 = fx.ripples[i]
+		var age: float = maxf(fx.clock-ring.z,0.0)
+		var fade: float = maxf(1.0-age/1.6,0.0)
+		ripple_uniform[i] = Vector4(ring.x,-ring.y,age*(260.0+140.0*ring.w),fade*fade*ring.w)
+		ripple_widths[i] = 26.0+10.0*ring.w
 	floor_material.set_shader_parameter("ripples",ripple_uniform)
-	floor_material.set_shader_parameter("ripple_count",fx.ripples.size())
+	floor_material.set_shader_parameter("ripple_widths",ripple_widths)
 
 func refresh_discovery(game) -> void:
 	var started := Time.get_ticks_usec()
@@ -443,14 +499,12 @@ func refresh_discovery(game) -> void:
 					break
 			var ink: Color = item.light if known else item.dark
 			if ink == item.color: continue
-			item.color = ink
-			batches[update.key].set_instance_color(update.index,ink)
+			floor_batches.recolor(update.key,item,ink)
 	shown_rooms = game.discovered.duplicate()
 	last_rebuild_ms = (Time.get_ticks_usec()-started)/1000.0
 
 func rebuild_floor(game) -> void:
 	floor_entries.clear()
-	recording_floor = true
 	var started := Time.get_ticks_usec()
 	var floors: Array = []
 	var contacts: Array = []
@@ -486,18 +540,16 @@ func rebuild_floor(game) -> void:
 	upload("contact", contacts)
 	upload("wall_v", vertical_walls)
 	upload("wall_h", horizontal_walls)
-	recording_floor = false
 	floor_updates.clear()
 	shown_rooms = game.discovered.duplicate()
 	for key in floor_entries:
 		var entries: Array = floor_entries[key]
-		for i in range(entries.size()):
-			var item: Dictionary = entries[i]
+		for item in entries:
 			if not item.has("owners"): continue
 			for owner in item.owners:
 				if owner == -1: continue
 				if not floor_updates.has(owner): floor_updates[owner] = []
-				floor_updates[owner].append({"key":key,"index":i,"item":item})
+				floor_updates[owner].append({"key":key,"item":item})
 	last_rebuild_ms = (Time.get_ticks_usec()-started)/1000.0
 
 static func item_visible(game, item: Dictionary) -> bool:
