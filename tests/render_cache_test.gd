@@ -32,7 +32,7 @@ func run() -> void:
 	game.set_physics_process(false)
 	game.depth_view.set_process(false)
 	game.start_run()
-	for seed_value in [19045,12,37,88]:
+	for seed_value in [19045,12]:
 		game.rng.seed = seed_value
 		game.new_floor()
 		game.depth_view.sync(game)

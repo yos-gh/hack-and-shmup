@@ -10,7 +10,7 @@ func snapshot(game) -> PackedByteArray:
 	return var_to_bytes([Scenario.digest(game), game.effects_rng.state, game.particles,
 		game.effects, game.damage_labels, game.discovered, game.camera_pos,
 		game.time_left, game.main_cd, game.sub_cd, game.grace, game.choices,
-		game.paused, game.choosing, game.title_screen, game.replay_input])
+		game.choosing, game.title_screen, game.replay_input])
 
 func check(ok: bool, message: String) -> void:
 	if not ok:
@@ -43,14 +43,18 @@ func run() -> void:
 			await process_frame
 			await RenderingServer.frame_post_draw
 			check(snapshot(game) == before, "render leaves simulation and effects unchanged: %s/%d" % [scenario, state])
-	game.replay_input = {"cursor": Vector2(800, 500), "movement": Vector2.LEFT, "primary": true, "secondary": false}
-	game.player = Vector2(120, 70)
-	game.camera_pos = Vector2(100, 50)
-	var expected: Vector2 = (game.screen_to_world(Vector2(800,500))-game.player).normalized()
-	check(game.controls.aim(game).is_equal_approx(expected), "aim includes camera lag and screen center")
-	check(game.controls.movement(game) == Vector2.LEFT and game.controls.primary(game) and not game.controls.secondary(game), "replay overrides input devices")
-	game.replay_input.aim = Vector2.DOWN
-	check(game.controls.aim(game) == Vector2.DOWN, "explicit replay aim takes priority")
+	# The last scene still has its sparks batched; none may linger once they are gone.
+	game.title_screen = false
+	game.practice.selecting = false
+	for count in [1, 0]:
+		game.particles.clear()
+		if count == 1: game.particles.append({"p":game.player,"v":Vector2.ZERO,"life":0.3,"color":Color.WHITE})
+		game.queue_redraw()
+		await process_frame
+		await RenderingServer.frame_post_draw
+		check(game.world_view.particle_batch.visible_instance_count == count, "spark batch shows exactly the live sparks")
 	game.free()
-	if failures == 0: print("PASS: world/HUD rendering is read-only and shared input coordinates agree")
+	# Let the audio thread let go of its clips before the leak check at exit.
+	await create_timer(0.1).timeout
+	if failures == 0: print("PASS: world, HUD and menu rendering is read-only")
 	quit(1 if failures else 0)

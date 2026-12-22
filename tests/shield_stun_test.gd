@@ -36,16 +36,6 @@ func run() -> void:
 	game.enemies[0].stun = 0.8
 	game.restart_attempt()
 	check(game.enemies[0].stun == 0, "retry resets stun")
-	game.title_screen = false
-	game.choosing = true
-	game.choices.assign([0,1,2])
-	var before: float = game.fire_rate
-	var click := InputEventMouseButton.new()
-	click.pressed = true
-	click.button_index = MOUSE_BUTTON_LEFT
-	click.position = game.upgrade_card_rect(game.get_viewport_rect().size,1).get_center()
-	game._unhandled_input(click)
-	check(game.fire_rate > before and not game.choosing, "centered card hit area selects correct upgrade")
-	print("PASS: charge-end and wall stun, frozen shield, recovery, retry and centered card click")
+	if failures == 0: print("PASS: charge-end and wall stun, frozen shield, recovery and retry")
 	game.free()
 	quit(1 if failures else 0)

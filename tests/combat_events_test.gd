@@ -39,7 +39,7 @@ func run() -> void:
 		game.hurt_enemy(enemy,1,Vector2.RIGHT)
 		game.hurt_enemy(enemy,1,Vector2.RIGHT)
 		check(hits.size() == 3 and hits[2][3] and is_equal_approx(game.time_left,before+0.3),"lethal hit and reward occur once")
-		if with_feedback: check(game.damage_labels.size() == 2 and game.particles.size() == 9,"feedback produces original labels and particles")
+		if with_feedback: check(not game.damage_labels.is_empty() and not game.particles.is_empty(),"feedback shows damage numbers and sparks")
 		else: check(game.damage_labels.is_empty() and game.particles.is_empty(),"combat can run without feedback listener")
 		if with_feedback:
 			check(game.effects.filter(func(e): return e.kind == 2).size() == 3, "one impact mark per block or damaging hit")

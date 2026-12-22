@@ -56,6 +56,10 @@ func check_projectile_batch(game) -> void:
 	game.bullets[-1]["guided"] = true
 	renderer.sync(game,bounds)
 	check(renderer.visible_counts.slice(0,3) == PackedInt32Array([0,0,0]),"guided shape takes precedence over field metadata")
+	for pattern in ["radial","weave","fan","direct"]:
+		game.bullets.clear()
+		game.boss.emit_salvo(game,{"owner":game.enemies[0],"aim":Vector2.LEFT,"offsets":PackedFloat32Array([0]),"speed":165.0,"pattern":pattern})
+		check(game.Catalog.projectile_shape(game.bullets[0]) == ("pearl" if pattern in ["radial","weave"] else "needle"),"shape tells drifting fields from aimed fire")
 
 func check_pressure(game, boss, e: Dictionary) -> void:
 	game.player = e.p+Vector2(-390,0)
@@ -134,5 +138,7 @@ func run() -> void:
 		check(game.boss_variant == 2 and game.enemies[0].motif == 0,"retry rebuilds encounter")
 	check_projectile_batch(game)
 	game.free()
+	# Let the audio thread let go of its clips before the leak check at exit.
+	await create_timer(0.1).timeout
 	if failures == 0: print("PASS: Triad Battery contact hull, cover, telegraphs, retry and batched projectile rendering")
 	quit(1 if failures else 0)

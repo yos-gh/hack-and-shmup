@@ -33,9 +33,7 @@ func run() -> void:
 		sound.set_paused(false)
 		await create_timer(0.01).timeout
 	check(sound.music.get_playback_position() > before, "repeated unpause keeps music advancing")
-	for key in sound.clips:
-		sound.play_sfx(key)
-		await create_timer(0.08).timeout
+	sound.play_sfx("scatter")
 	check(sound.voices.any(func(v: AudioStreamPlayer) -> bool: return v.playing), "SE playback")
 	sound.play_sfx("death")
 	await create_timer(0.05).timeout

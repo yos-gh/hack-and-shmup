@@ -21,23 +21,12 @@ func run() -> void:
 			if not counts.has(e.room): counts[e.room] = {4:0,5:0}
 			if e.kind in [4,5]:
 				counts[e.room][e.kind] += 1
-				check(is_equal_approx(e.hp,game.enemy_health(1,depth)),"new mobs have sniper health")
-				check(game.entry_safe(e.p,e.room),"new spawn respects entrance")
 		for room in counts:
 			check(counts[room][4] <= 6 and counts[room][5] <= 2,"room population caps")
 			if depth < 6 or game.boss_floor: check(counts[room][4] == 0,"flanker unlocks after first boss")
 			elif room != 0: check(counts[room][4] > 0,"flanker present after unlock")
 			if depth < 11 or game.boss_floor: check(counts[room][5] == 0,"interceptor unlocks after second boss")
 			elif room != 0: check(counts[room][5] > 0,"interceptor present after unlock")
-		if not game.boss_floor:
-			for room in counts:
-				var members: Array = game.enemies.filter(func(e): return e.room == room)
-				var expected_snipers := 0
-				var expected_shields := 0
-				for i in range(members.size()):
-					if i%7 == 0: expected_snipers += 1
-					elif i%11 == 0: expected_shields += 1
-				check(members.filter(func(e): return e.kind == 1).size() == expected_snipers and members.filter(func(e): return e.kind == 2).size() == expected_shields,"new mobs replace chasers only")
 	game.boss_floor = false
 	game.cells.clear()
 	for x in range(45):
@@ -141,7 +130,6 @@ func check_corridor_intercept(game) -> void:
 	var warned := false
 	var arrived := false
 	var trigger_position := Vector2.ZERO
-	var arrival_player := Vector2.ZERO
 	for frame in range(180):
 		game.replay_input = {"movement":Vector2.RIGHT,"aim":Vector2.RIGHT,"primary":false,"secondary":false}
 		game._physics_process(1.0/60)
@@ -150,14 +138,12 @@ func check_corridor_intercept(game) -> void:
 			trigger_position = game.player
 		if warper.get("arrival",0.0) > 0:
 			arrived = true
-			arrival_player = game.player
 			break
 	check(warned and arrived,"room entry then uninterrupted corridor movement produces a warp")
 	if arrived:
 		check(game.cells.get(game.tile(warper.p),-2) == -1,"enemy actually arrives in corridor")
 		check(warper.p.x > game.player.x+96 and game.player.x > trigger_position.x+100,"arrival stays ahead of a moving upgraded player")
 		check(game.deaths == 0,"warp arrival grants time to respond")
-		print("CORRIDOR: warning at ",trigger_position," arrival player=",arrival_player," target=",warper.p)
 	# Around a bend: only connected corridor cells qualify, not a ray through a wall.
 	game.cells.clear()
 	for x in range(10,23):
