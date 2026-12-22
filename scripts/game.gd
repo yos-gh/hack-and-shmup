@@ -20,6 +20,9 @@ var ENEMY_SHOT_INTERVAL: float:
 const ENEMY_BUCKET_SIZE := 64.0
 const BULLET_HIT_RADIUS := 14.0
 const IDLE_UPDATE_PHASES := 6
+# No mob body reaches 30px from its centre (a shield corner plus the hit radius
+# is under 22px), so distant mobs skip the exact contact test.
+const CONTACT_RANGE_SQUARED := 900.0
 var KILL_TIME_BONUS: Array:
 	get: return Catalog.ENEMIES.values().map(func(definition): return definition.time_bonus)
 var enemy_buckets: Dictionary = {}
@@ -174,6 +177,49 @@ func _ready() -> void:
 
 # tile/center/walkable/attack_open run thousands of times a frame with a full
 # crowd, so the live Game computes them inline (same results as FloorQueries).
+#
+# Most tiles sit inside a room, with all eight neighbours alike. Those answers
+# are remembered per tile, so a body or a shot path well inside open floor needs
+# one lookup instead of a corner test or a sample every few pixels.
+enum Openness { BLOCKED, EDGE, INNER }
+var openness: Dictionary = {}      # tile -> Openness for attacks
+var roomy_tiles: Dictionary = {}   # tile -> all nine tiles are floor
+var openness_cells: Dictionary = {}
+var openness_rooms: Dictionary = {}
+var openness_size := Vector2i(-1,-1)
+# A point in an INNER tile stays on known tiles for a full tile in any direction.
+const INNER_REACH := 31.9
+
+# Floors never change shape in play and rooms are only ever added, so identity
+# and size show every change.
+func refresh_openness() -> void:
+	if openness_size.x == cells.size() and openness_size.y == discovered.size() and is_same(openness_cells,cells) and is_same(openness_rooms,discovered): return
+	if openness_size.x != cells.size() or not is_same(openness_cells,cells): roomy_tiles.clear()
+	openness.clear()
+	openness_cells = cells
+	openness_rooms = discovered
+	openness_size = Vector2i(cells.size(),discovered.size())
+
+func classify_openness(cell: Vector2i) -> int:
+	var open_tiles := 0
+	for y in range(cell.y-1,cell.y+2):
+		for x in range(cell.x-1,cell.x+2):
+			var id: int = cells.get(Vector2i(x,y),-2)
+			if id == -1 or (id >= 0 and discovered.has(id)): open_tiles += 1
+	var own: int = cells.get(cell,-2)
+	var result := Openness.BLOCKED
+	if own == -1 or (own >= 0 and discovered.has(own)): result = Openness.INNER if open_tiles == 9 else Openness.EDGE
+	openness[cell] = result
+	return result
+
+func classify_roomy(cell: Vector2i) -> bool:
+	var result := true
+	for y in range(cell.y-1,cell.y+2):
+		for x in range(cell.x-1,cell.x+2):
+			if not cells.has(Vector2i(x,y)): result = false
+	roomy_tiles[cell] = result
+	return result
+
 func tile(p: Vector2) -> Vector2i:
 	return Vector2i(floori(p.x/TILE),floori(p.y/TILE))
 
@@ -224,9 +270,7 @@ func enemy_health(kind: int, depth: int) -> float:
 func enemy_touches_player(e: Dictionary) -> bool:
 	if e.get("arrival",0.0) > 0: return false
 	if e.kind == Catalog.Enemy.BOSS: return boss.controller(boss_variant).touches(e,player,PLAYER_HIT_RADIUS)
-	# No mob body reaches 30px from its centre (a shield corner plus the hit
-	# radius is under 22px), so distant mobs skip the exact test.
-	if e.p.distance_squared_to(player) > 900.0: return false
+	if e.p.distance_squared_to(player) > CONTACT_RANGE_SQUARED: return false
 	if e.kind == Catalog.Enemy.SNIPER: return e.p.distance_to(player) < PLAYER_HIT_RADIUS + 12.0
 	var half_size := 12.0 if e.kind == Catalog.Enemy.SHIELD else 10.0
 	var nearest: Vector2 = player.clamp(e.p-Vector2.ONE*half_size,e.p+Vector2.ONE*half_size)
@@ -270,13 +314,24 @@ func attack_open(p: Vector2) -> bool:
 	var id: int = cells.get(Vector2i(floori(p.x/TILE),floori(p.y/TILE)),-2)
 	return id == -1 or (id >= 0 and discovered.has(id))
 
+# The last open sample of a ray sampled every 4px, up to `distance`.
 func attack_end(origin: Vector2, direction: Vector2, distance: float) -> Vector2:
-	var end := origin
-	for i in range(1, int(ceil(distance / 4.0)) + 1):
+	refresh_openness()
+	var last := ceili(distance / 4.0)
+	# Seven samples ahead of an INNER tile cannot leave its neighbours.
+	var stride := 7 if direction.length_squared() < 1.001 else 0
+	var reached := 0
+	var i := 1
+	while i <= last:
 		var next := origin + direction * minf(i * 4.0, distance)
-		if not attack_open(next): break
-		end = next
-	return end
+		var cell := Vector2i(floori(next.x/TILE),floori(next.y/TILE))
+		var kind: int = openness.get(cell,-1)
+		if kind < 0: kind = classify_openness(cell)
+		if kind == Openness.BLOCKED: break
+		reached = i
+		if kind == Openness.INNER: reached = mini(i+stride,last)
+		i = reached+1
+	return origin if reached == 0 else origin + direction * minf(reached * 4.0, distance)
 
 func attack_reaches(origin: Vector2, target: Vector2) -> bool:
 	return attack_end(origin, origin.direction_to(target), origin.distance_to(target)).distance_to(target) < 1.0
@@ -337,6 +392,13 @@ func walkable(p: Vector2, radius: float = 10.0) -> bool:
 	return cells.has(Vector2i(left,top)) and cells.has(Vector2i(right,top)) and cells.has(Vector2i(left,bottom)) and cells.has(Vector2i(right,bottom))
 
 func slide(p: Vector2, motion: Vector2, radius: float = 10.0) -> Vector2:
+	if motion == Vector2.ZERO: return p
+	refresh_openness()
+	if absf(motion.x)+radius < INNER_REACH and absf(motion.y)+radius < INNER_REACH:
+		var cell := Vector2i(floori(p.x/TILE),floori(p.y/TILE))
+		var roomy = roomy_tiles.get(cell)
+		if roomy == null: roomy = classify_roomy(cell)
+		if roomy: return p+motion
 	var next := p
 	if walkable(next + Vector2(motion.x, 0), radius): next.x += motion.x
 	if walkable(next + Vector2(0, motion.y), radius): next.y += motion.y
@@ -352,19 +414,23 @@ func enemy_bullet_radius(e: Dictionary) -> float:
 	if e.get("submerged",false) or e.get("guarded",false): return 0.0
 	return boss.controller(boss_variant).CORE if e.get("kind",0) == Catalog.Enemy.BOSS else BULLET_HIT_RADIUS
 
-func rebuild_enemy_buckets() -> void:
+# Only mobs whose hit circle can meet `area` (this tick's shot paths) are listed.
+func rebuild_enemy_buckets(area: Rect2 = Rect2(-1e6,-1e6,2e6,2e6)) -> void:
 	enemy_buckets.clear()
+	area = area.grow(BULLET_HIT_RADIUS+1.0)
 	# Insert in enemy order, including every bucket touched by the hit radius.
 	# A bullet needs one lookup; overlapping targets keep their original priority.
 	for e in enemies:
-		if e.hp <= 0: continue
 		# bullet_target only accepts targets in open cells, and neither positions
 		# nor discovered rooms change while bullets fly, so sleeping mobs in
 		# unopened rooms never need a bucket.
-		if e.kind != Catalog.Enemy.BOSS and not attack_open(e.p): continue
-		var radius := enemy_bullet_radius(e)
-		var lo := enemy_bucket(e.p - Vector2.ONE * radius)
-		var hi := enemy_bucket(e.p + Vector2.ONE * radius)
+		var p: Vector2 = e.p
+		var is_boss: bool = e.kind == Catalog.Enemy.BOSS
+		if not is_boss and (not area.has_point(p) or not attack_open(p)): continue
+		var reach := Vector2.ONE * (enemy_bullet_radius(e) if is_boss else BULLET_HIT_RADIUS)
+		if e.hp <= 0: continue
+		var lo := enemy_bucket(p - reach)
+		var hi := enemy_bucket(p + reach)
 		for y in range(lo.y, hi.y + 1):
 			for x in range(lo.x, hi.x + 1):
 				var key := Vector2i(x, y)
@@ -503,12 +569,9 @@ func _physics_process(delta: float) -> void:
 		if time_left <= 0:
 			die("TIME UP")
 			return
-	for entry in damage_labels:
-		entry.life -= delta
-		entry.p.y -= 34.0 * delta
-	damage_labels = damage_labels.filter(func(entry: Dictionary) -> bool: return entry.life > 0)
-	for effect in effects: effect.life -= delta
-	effects = effects.filter(func(effect: Dictionary) -> bool: return effect.life > 0)
+	for entry in damage_labels: entry.p.y -= 34.0 * delta
+	damage_labels = age(damage_labels,delta)
+	effects = age(effects,delta)
 	main_cd -= delta
 	if sub_cd > 0:
 		sub_cd = maxf(0, sub_cd - delta)
@@ -545,103 +608,12 @@ func _physics_process(delta: float) -> void:
 	for i in range(1, rooms.size()):
 		patrol_elapsed[i] = patrol_elapsed.get(i, 0.0) + delta
 	mobs.begin_frame()
-	for e in enemies:
-		if e.hp <= 0: continue
-		var enemy_delta := delta
-		# Unseen patrols run at 10 Hz, staggered by room. Entered rooms and
-		# pursuing enemies retain full-rate reactions, motion and collisions.
-		if not e.active and not e.searching and not discovered.has(e.room) and e.push == Vector2.ZERO:
-			if (simulation_tick + e.room) % IDLE_UPDATE_PHASES != 0: continue
-			enemy_delta = patrol_elapsed.get(e.room, delta)
-		var was_active: bool = e.active
-		update_awareness(e, room_id, delta)
-		if not was_active and e.active: combat_events.actor_alerted.emit(e.p,e.dir)
-		if e.active: e.cd -= delta
-		var toward: Vector2 = (player - e.p).normalized()
-		var velocity := Vector2.ZERO
-		if e.active:
-			if e.kind == Catalog.Enemy.BOSS:
-				velocity = boss.enemy_velocity(self,e,delta,toward)
-			else:
-				velocity = mobs.velocity(self,e,delta,player-previous_player)
-		elif not e.searching and e.kind != Catalog.Enemy.BOSS:
-			velocity = e.dir * Catalog.ENEMIES[e.kind].patrol_speed
-		var next_position := slide(e.p, (velocity + e.push) * enemy_delta)
-		# Unalerted patrols must not drift back into the entrance buffer.
-		if e.active or entry_safe(next_position, e.room): e.p = next_position
-		e.push = e.push.move_toward(Vector2.ZERO, 600 * delta)
-		if enemy_touches_player(e):
-			die()
-			if pending_respawn: return
+	if not advance_enemies(delta,room_id,player-previous_player): return
 	for i in range(1, rooms.size()):
 		if discovered.has(i) or (simulation_tick + i) % IDLE_UPDATE_PHASES == 0:
 			patrol_elapsed[i] = 0.0
-	rebuild_enemy_buckets()
-	# Boss energy orbs absorb player shots; list them once, not per shot step.
-	var orbs: Array[Dictionary] = []
-	if boss_floor:
-		for b in bullets:
-			if b.get("energy_orb",false): orbs.append(b)
-	for b in bullets:
-		b.life -= delta
-		if b.get("energy_orb",false):
-			b.orb_age += delta
-			b.orb_flash = maxf(0.0,b.orb_flash-delta)
-			if b.orb_phase == "charge":
-				var expansion: float = clampf(b.orb_age/1.05,0.0,1.0)
-				b.orb_radius = lerpf(18.0,50.0,expansion*expansion*(3.0-2.0*expansion))
-				if b.orb_age >= 1.05:
-					enemy_attack_cue("boss_release",b.p)
-					b.orb_phase = "flight"
-					b.orb_age = 0.0
-					b.v = b.p.direction_to(player)*125.0*b.orb_speed_scale
-			else:
-				var speed: float = minf(b.v.length()+165.0*b.orb_speed_scale*delta,340.0*b.orb_speed_scale)
-				var angle: float = b.v.angle()
-				if b.orb_age < 0.8: angle = rotate_toward(angle,b.p.angle_to_point(player),0.8*delta)
-				b.v = Vector2.from_angle(angle)*speed
-		if b.get("homing_time",0.0) > 0:
-			var heading: float = rotate_toward(b.v.angle(),b.p.angle_to_point(player)+b.get("homing_offset",0.0),b.get("turn_rate",1.1)*minf(delta,b.homing_time))
-			b.v = Vector2.from_angle(heading)*b.v.length()
-			b.homing_time = maxf(0.0,b.homing_time-delta)
-		var travel: Vector2 = b.v * delta
-		var steps := maxi(1, int(ceil(travel.length() / 7)))
-		for step in range(steps):
-			b.p += travel / steps
-			if not attack_open(b.p): b.life = 0; break
-			if b.hostile:
-				if not pickups.invincible() and b.p.distance_to(player) < PLAYER_HIT_RADIUS + (22.0 if b.get("energy_orb",false) else 2.0):
-					die()
-					if pending_respawn: return
-					b.life = 0
-					break
-			else:
-				if not orbs.is_empty():
-					var absorbed := false
-					for orb in orbs:
-						if orb.life <= 0: continue
-						if b.p.distance_to(orb.p) > orb.orb_radius+2.0: continue
-						orb.orb_flash = 0.15
-						sound.play_sfx("armor")
-						b.life = 0
-						absorbed = true
-						break
-					if absorbed: break
-				if boss_floor and boss.controller(boss_variant).intercept_bullet(self,b):
-					b.life = 0
-					break
-				var target := bullet_target(b.p)
-				if not target.is_empty():
-					hurt_enemy(target, b.damage, b.v.normalized(),180.0,true)
-					b.life = 0
-			if b.life <= 0: break
-	bullets = bullets.filter(func(b: Dictionary) -> bool: return b.life > 0)
-	for e in enemies:
-		if e.hp <= 0:
-			kills += 1
-			burst(e.p, Color("ff647c"), 12)
-			pickups.drop_from(e)
-	enemies = enemies.filter(func(e: Dictionary) -> bool: return e.hp > 0)
+	if not advance_bullets(delta): return
+	remove_fallen()
 	if boss_floor and not stairs_unlocked and boss.remaining(self) == 0:
 		stairs_unlocked = true
 		combat_events.stairs_opened.emit(stairs)
@@ -653,10 +625,7 @@ func _physics_process(delta: float) -> void:
 	if boss_floor:
 		boss.advance_attacks(self,delta)
 		if pending_respawn: return
-	for p in particles:
-		p.life -= delta
-		p.p += p.v * delta
-	particles = particles.filter(func(p: Dictionary) -> bool: return p.life > 0)
+	particles = advance_particles(delta)
 	if stairs_unlocked and player.distance_to(stairs) < 24:
 		if practice.active:
 			practice.open(self)
@@ -667,6 +636,174 @@ func _physics_process(delta: float) -> void:
 		choosing = true
 		combat_events.scene_changed.emit("cards")
 	queue_redraw()
+
+# Mob and boss behaviour, motion and contact. False once the player has fallen:
+# the rest of that tick must not run.
+func advance_enemies(delta: float, room_id: int, player_motion: Vector2) -> bool:
+	for e in enemies:
+		if e.hp <= 0: continue
+		var kind: int = e.kind
+		var was_active: bool = e.active
+		var enemy_delta := delta
+		# Unseen patrols run at 10 Hz, staggered by room. Entered rooms and
+		# pursuing enemies retain full-rate reactions, motion and collisions.
+		if not was_active and not e.searching and not discovered.has(e.room) and e.push == Vector2.ZERO:
+			if (simulation_tick + e.room) % IDLE_UPDATE_PHASES != 0: continue
+			enemy_delta = patrol_elapsed.get(e.room, delta)
+		# Only shields and bosses charge, stagger or turn slowly once alert.
+		if was_active and kind != Catalog.Enemy.SHIELD and kind != Catalog.Enemy.BOSS:
+			e.dir = e.p.direction_to(player)
+		else:
+			update_awareness(e, room_id, delta)
+			if not was_active and e.active: combat_events.actor_alerted.emit(e.p,e.dir)
+		var active: bool = e.active
+		var velocity := Vector2.ZERO
+		if active:
+			e.cd -= delta
+			if kind == Catalog.Enemy.BOSS:
+				velocity = boss.enemy_velocity(self,e,delta,(player - e.p).normalized())
+			else:
+				velocity = mobs.velocity(self,e,delta,player_motion)
+		elif not e.searching and kind != Catalog.Enemy.BOSS:
+			velocity = e.dir * Catalog.ENEMIES[kind].patrol_speed
+		# An interceptor's warp moves it and clears its push inside velocity().
+		var push: Vector2 = e.push
+		var motion := (velocity + push) * enemy_delta
+		if motion != Vector2.ZERO:
+			var next_position := slide(e.p, motion)
+			# Unalerted patrols must not drift back into the entrance buffer.
+			if active or entry_safe(next_position, e.room): e.p = next_position
+		if push != Vector2.ZERO: e.push = push.move_toward(Vector2.ZERO, 600 * delta)
+		if (kind == Catalog.Enemy.BOSS or e.p.distance_squared_to(player) <= CONTACT_RANGE_SQUARED) and enemy_touches_player(e):
+			die()
+			if pending_respawn: return false
+	return true
+
+# The area this tick's player shots can cross.
+func shot_area(delta: float) -> Rect2:
+	var area := Rect2()
+	var found := false
+	for b in bullets:
+		if b.hostile: continue
+		var from: Vector2 = b.p
+		if not found:
+			area = Rect2(from,Vector2.ZERO)
+			found = true
+		area = area.expand(from).expand(from+b.v*delta)
+	return area if found else Rect2(player,Vector2.ZERO)
+
+# Shots move in steps of at most 7px. False once the player has fallen.
+func advance_bullets(delta: float) -> bool:
+	rebuild_enemy_buckets(shot_area(delta))
+	# Boss energy orbs absorb player shots; list them once, not per shot step.
+	var orbs: Array[Dictionary] = []
+	if boss_floor:
+		for b in bullets:
+			if b.get("energy_orb",false): orbs.append(b)
+	refresh_openness()
+	var controller = boss.controller(boss_variant) if boss_floor else null
+	# On a boss floor nothing outside the boss itself stops a player shot in the open.
+	var boss_zone := Rect2()
+	if boss_floor and orbs.is_empty():
+		for e in enemies: boss_zone = boss_zone.merge(controller.shot_zone(e)) if boss_zone.has_area() else controller.shot_zone(e)
+	var expired := false
+	for b in bullets:
+		b.life -= delta
+		var is_orb := not orbs.is_empty() and b.has("energy_orb")
+		if is_orb: advance_orb(b,delta)
+		if b.get("homing_time",0.0) > 0:
+			var heading: float = rotate_toward(b.v.angle(),b.p.angle_to_point(player)+b.get("homing_offset",0.0),b.get("turn_rate",1.1)*minf(delta,b.homing_time))
+			b.v = Vector2.from_angle(heading)*b.v.length()
+			b.homing_time = maxf(0.0,b.homing_time-delta)
+		var travel: Vector2 = b.v * delta
+		var distance := travel.length()
+		var steps := maxi(1, int(ceil(distance / 7)))
+		var step_motion := travel / steps
+		var p: Vector2 = b.p
+		var hostile: bool = b.hostile
+		var danger := PLAYER_HIT_RADIUS + (22.0 if is_orb else 2.0)
+		# No target within reach this tick: only motion and walls are left.
+		var clear: bool = p.distance_to(player) > distance+danger+1.0 if hostile else (boss_floor and orbs.is_empty() and not boss_zone.grow(distance+1.0).has_point(p))
+		if clear and distance < INNER_REACH:
+			var cell := Vector2i(floori(p.x/TILE),floori(p.y/TILE))
+			var kind: int = openness.get(cell,-1)
+			if kind < 0: kind = classify_openness(cell)
+			if kind == Openness.INNER:
+				for step in range(steps): p += step_motion
+				b.p = p
+				if b.life <= 0: expired = true
+				continue
+		for step in range(steps):
+			p += step_motion
+			b.p = p
+			if not attack_open(p):
+				b.life = 0
+				break
+			if hostile:
+				if not pickups.invincible() and p.distance_to(player) < danger:
+					die()
+					if pending_respawn: return false
+					b.life = 0
+					break
+			else:
+				if absorbed_by_orb(p,orbs) or (boss_floor and controller.intercept_bullet(self,b)):
+					b.life = 0
+					break
+				var target := bullet_target(p)
+				if not target.is_empty():
+					hurt_enemy(target, b.damage, b.v.normalized(),180.0,true)
+					b.life = 0
+			if b.life <= 0: break
+		if b.life <= 0: expired = true
+	if expired: bullets = bullets.filter(func(b: Dictionary) -> bool: return b.life > 0)
+	return true
+
+func advance_orb(b: Dictionary, delta: float) -> void:
+	b.orb_age += delta
+	b.orb_flash = maxf(0.0,b.orb_flash-delta)
+	if b.orb_phase == "charge":
+		var expansion: float = clampf(b.orb_age/1.05,0.0,1.0)
+		b.orb_radius = lerpf(18.0,50.0,expansion*expansion*(3.0-2.0*expansion))
+		if b.orb_age >= 1.05:
+			enemy_attack_cue("boss_release",b.p)
+			b.orb_phase = "flight"
+			b.orb_age = 0.0
+			b.v = b.p.direction_to(player)*125.0*b.orb_speed_scale
+	else:
+		var speed: float = minf(b.v.length()+165.0*b.orb_speed_scale*delta,340.0*b.orb_speed_scale)
+		var angle: float = b.v.angle()
+		if b.orb_age < 0.8: angle = rotate_toward(angle,b.p.angle_to_point(player),0.8*delta)
+		b.v = Vector2.from_angle(angle)*speed
+
+func absorbed_by_orb(p: Vector2, orbs: Array[Dictionary]) -> bool:
+	for orb in orbs:
+		if orb.life <= 0 or p.distance_to(orb.p) > orb.orb_radius+2.0: continue
+		orb.orb_flash = 0.15
+		sound.play_sfx("armor")
+		return true
+	return false
+
+func remove_fallen() -> void:
+	var fallen := false
+	for e in enemies:
+		if e.hp > 0: continue
+		fallen = true
+		kills += 1
+		burst(e.p, Color("ff647c"), 12)
+		pickups.drop_from(e)
+	if fallen: enemies = enemies.filter(func(e: Dictionary) -> bool: return e.hp > 0)
+
+# Short-lived marks: count their life down and drop the expired ones.
+func age(items: Array[Dictionary], delta: float) -> Array[Dictionary]:
+	var expired := false
+	for item in items:
+		item.life -= delta
+		if item.life <= 0: expired = true
+	return items.filter(func(item: Dictionary) -> bool: return item.life > 0) if expired else items
+
+func advance_particles(delta: float) -> Array[Dictionary]:
+	for p in particles: p.p += p.v * delta
+	return age(particles,delta)
 
 func label_at(p: Vector2, value: String, size: int = 18, color: Color = Color.WHITE) -> void:
 	hud.label_at(self, p, value, size, color)
