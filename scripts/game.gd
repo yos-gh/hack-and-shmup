@@ -751,6 +751,8 @@ func fullscreen_button_rect() -> Rect2:
 	return Rect2(get_viewport_rect().size.x-202,22,180,42)
 
 func toggle_fullscreen() -> void:
-	var mode := DisplayServer.window_get_mode()
-	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if mode in [DisplayServer.WINDOW_MODE_FULLSCREEN,DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN] else DisplayServer.WINDOW_MODE_FULLSCREEN)
+	# Set it through the Window: the engine's Alt+Enter toggle reads the mode
+	# stored there and would miss a direct DisplayServer change.
+	var window := get_window()
+	window.mode = Window.MODE_WINDOWED if window.mode in [Window.MODE_FULLSCREEN,Window.MODE_EXCLUSIVE_FULLSCREEN] else Window.MODE_FULLSCREEN
 	queue_redraw()

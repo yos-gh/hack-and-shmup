@@ -8,7 +8,7 @@ Normal launch now uses the 25-degree 3D view. The development scenario still acc
 
 # Development validation
 
-Run from the project root with Godot 4.7 stable. These tools are excluded from Web exports.
+Run from the project root with Godot 4.8 stable. These tools are excluded from Web exports.
 
 For the 3D art study, run `./tools/play_study.ps1` (or add `-Scenario citadel5`, `-Scenario bastion15`, or `-Scenario triad45`). F6 switches between the same live game's classic and 3D presentation. Normal damage, time and input remain enabled. This is an early appearance study: terrain, player shell, regular enemies and all three boss bodies are 3D; bullets, attack ranges and UI retain the established 2D presentation. Initial 3D rendering can stall briefly; Web performance and final art are not yet validated.
 

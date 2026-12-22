@@ -5,7 +5,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 expected="$(jq -r .godot_version "${root}/tools/toolchain.json")"
-# 4.7.stable.official.<hash> -> release 4.7-stable, template folder 4.7.stable
+# 4.8.stable.official.<hash> -> release 4.8-stable, template folder 4.8.stable
 template_version="$(cut -d. -f1-3 <<<"${expected}")"
 release="${template_version%.*}-${template_version##*.}"
 tmp="${RUNNER_TEMP:-$(mktemp -d)}"

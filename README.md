@@ -16,6 +16,7 @@ Reach the stairs before time runs out. Defeat enemies to earn more time, and cho
 | Left / Right click | Fire / Subweapon |
 | Q / E or wheel | Switch subweapon |
 | Esc | Pause |
+| Alt + Enter | Fullscreen on / off |
 | M | Sound on / off |
 | L | Display FULL / LIGHT (LIGHT drops the glow and 3D anti-aliasing for slower GPUs) |
 | Left stick / D-pad | Move |
@@ -41,7 +42,7 @@ The pause screen shows a 42-character password for the current floor (click it t
 
 ## Run and build
 
-Open `project.godot` in **Godot 4.7** and press **F5**.
+Open `project.godot` in **Godot 4.8** and press **F5**.
 For Web builds, install the matching export templates and run:
 
 ```powershell

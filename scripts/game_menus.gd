@@ -6,6 +6,7 @@ var surface: Control
 var signature: Array = []
 var cards: Array[Button] = []
 var password_copied := false
+var fullscreen_enter_held := false
 
 func setup(host: Node) -> void:
 	game = host
@@ -19,6 +20,9 @@ func setup(host: Node) -> void:
 func _process(_delta: float) -> void: sync()
 
 func sync() -> void:
+	# Reading the mode also refreshes the Window's stored copy, which Alt+Enter
+	# toggles from: a browser can leave fullscreen (Esc) without telling it.
+	var window_mode: Window.Mode = game.get_window().mode
 	var screen: Vector2 = game.get_viewport_rect().size
 	var state := "title" if game.title_screen else ("pause" if game.paused else ("cards" if game.choosing else ""))
 	if game.practice.selecting: state = "practice"
@@ -28,7 +32,7 @@ func sync() -> void:
 	if state.is_empty() and signature == [""]: return
 	var focused: Control = get_viewport().gui_get_focus_owner()
 	var focus_index := focused.get_index() if focused != null and focused.get_parent() == surface and signature.size() > 1 and signature[1] == state else -1
-	var next: Array = [screen,state,game.audio_on,game.light_display,game.best_cleared,game.choices.duplicate(),game.player_stats(),game.session.run.expansion,game.session.run.recharge,DisplayServer.window_get_mode(),game.practice.variant,game.practice.depth,game.controls.using_gamepad,game.sound_mode.track,game.password_entry.error,password_copied]
+	var next: Array = [screen,state,game.audio_on,game.light_display,game.best_cleared,game.choices.duplicate(),game.player_stats(),game.session.run.expansion,game.session.run.recharge,window_mode,game.practice.variant,game.practice.depth,game.controls.using_gamepad,game.sound_mode.track,game.password_entry.error,password_copied]
 	if state.is_empty(): next = [""]
 	if next == signature:
 		if not state.is_empty() and game.controls.using_gamepad:
@@ -141,7 +145,7 @@ func _title(screen: Vector2) -> void:
 
 func _settings() -> void:
 	_button(game.audio_button_rect(),"AUDIO: ON" if game.audio_on else "AUDIO: OFF",func(): game.cycle_audio(); sync())
-	var fullscreen := DisplayServer.window_get_mode() in [DisplayServer.WINDOW_MODE_FULLSCREEN,DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN]
+	var fullscreen := game.get_window().mode in [Window.MODE_FULLSCREEN,Window.MODE_EXCLUSIVE_FULLSCREEN]
 	_button(game.fullscreen_button_rect(),"WINDOWED" if fullscreen else "FULLSCREEN",func(): game.toggle_fullscreen(); sync())
 	_button(game.display_button_rect(),"DISPLAY: LIGHT" if game.light_display else "DISPLAY: FULL",func(): game.toggle_display(); sync())
 
@@ -297,7 +301,22 @@ func _sound_mode(screen: Vector2) -> void:
 		_label(Rect2(24,bar.position.y-58,screen.x-48,32),mode.display_name(mode.track),24,Color("dffff3"))
 		_label(Rect2(24,bar.position.y-28,screen.x-48,22),list[playing].use,13,Color("ffb95e") if list[playing].use == "UNUSED" else Color("91aaaf"))
 
+# Godot 4.8 toggles fullscreen on ui_toggle_fullscreen (Alt+Enter) and still
+# passes the key on, where it would also match confirm and ui_accept. Swallow
+# it, including the echoes that lose Alt when Alt is released before Enter.
+func _is_fullscreen_shortcut(event: InputEvent) -> bool:
+	if not event is InputEventKey: return false
+	if event.pressed and event.is_action("ui_toggle_fullscreen"):
+		fullscreen_enter_held = true
+		return true
+	if not fullscreen_enter_held or not event.keycode in [KEY_ENTER,KEY_KP_ENTER]: return false
+	fullscreen_enter_held = event.pressed and event.echo
+	return not event.pressed or event.echo
+
 func _input(event: InputEvent) -> void:
+	if _is_fullscreen_shortcut(event):
+		get_viewport().set_input_as_handled()
+		return
 	# Observe once, before GUI consumption, including neutral/release events.
 	game.controls.observe_event(game,event)
 	var direction: Vector2i = game.controls.menu_direction(event)
