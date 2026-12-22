@@ -101,9 +101,9 @@ func add_trail(p: Vector2, direction: Vector2, color: Color, radius: float, life
 	item.radius = radius
 	item.life = life
 	trails.append(item)
-func draw_world(game) -> void:
+func draw_world(game, view: Rect2) -> void:
 	for t in trails:
-		if not game.attack_open(t.p): continue
+		if not view.has_point(t.p) or not game.attack_open(t.p): continue
 		var alpha: float = t.life/0.15*0.5
 		var side: Vector2 = t.direction.orthogonal()*t.radius
 		var end: Vector2 = game.attack_end(t.p,-t.direction,22)

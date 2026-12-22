@@ -4,6 +4,7 @@ extends RefCounted
 ## the stream they fire; needle pods ride the rail between them.
 const Glyph = preload("res://scripts/glyph_meshes.gd")
 const BossFx = preload("res://scripts/boss_fx.gd")
+const Shape = preload("res://scripts/shape_mesh.gd")
 const TURRET_RADIUS := 292.0
 const MUZZLE := 24.0
 const NEEDLE_ALONG := 0.3
@@ -85,7 +86,32 @@ static func carriage_mesh() -> ArrayMesh:
 	block(s,18,26,-26,26,0,16,2)
 	return s.commit()
 
+# Faint contact outline, guide-rail light and hazard striping of one gantry.
+static func paint_gantry(shape, ink: Color) -> void:
+	for hull in GANTRY_HULL: paint_contact(shape,hull)
+	shape.draw_line(Vector2(253,-190),Vector2(253,190),Color(ink,0.22),1.2,true)
+	for side in [-1.0,1.0]:
+		for k in range(3): shape.draw_line(Vector2(234+k*14,188*side),Vector2(244+k*14,200*side),Color(HAZARD,0.7),2,true)
+
+static func paint_contact(shape, hull: Array) -> void:
+	var outline := PackedVector2Array(hull)
+	outline.append(outline[0])
+	shape.draw_polyline(outline,Color(STEEL,0.28),1.0,true)
+
+static func paint_hatch(shape, ink: Color) -> void:
+	var hatch := PackedVector2Array([Vector2(-8,-11),Vector2(8,-11),Vector2(8,11),Vector2(-8,11)])
+	shape.draw_colored_polygon(hatch,Color("151c2a"))
+	hatch.append(hatch[0])
+	shape.draw_polyline(hatch,ink,1.5,true)
+	shape.draw_line(Vector2(0,-6),Vector2(0,6),Color(ink,0.7),2,true)
+
 static func draw(boss, game) -> void:
+	var stamps = game.world_view.stamps
+	var gantry := Shape.baked(["triad_gantry"],func(shape): paint_gantry(shape,boss.INK))
+	var carriage := Shape.baked(["triad_carriage"],func(shape): paint_contact(shape,CARRIAGE_HULL))
+	var hatch := Shape.baked(["triad_hatch"],func(shape): paint_hatch(shape,boss.INK))
+	var body := Shape.baked(["triad_body"],func(shape): shape.draw_arc(Vector2.ZERO,boss.BODY_RADIUS,0,TAU,72,Color(1,1,1,0.45),2,true))
+	var pod := Shape.baked(["triad_pod"],func(shape): shape.draw_colored_polygon(PackedVector2Array([Vector2(13,0),Vector2(-10,6),Vector2(-5,0),Vector2(-10,-6)]),Color.WHITE))
 	for e in game.enemies:
 		if not e.has("pattern_time") or e.hp <= 0 or not game.attack_open(e.p): continue
 		var ink: Color = boss.INK
@@ -93,24 +119,13 @@ static func draw(boss, game) -> void:
 		var clock: float = game.presentation.clock
 		if not game.depth_enabled:
 			game.draw_circle(e.p,boss.BODY_RADIUS,Color("202239",0.28))
-		# Faint contact outlines under the raised structure.
-		for polygon in boss.hull_parts(e):
-			if not game.depth_enabled: game.draw_colored_polygon(polygon,Color("273347",0.3))
-			polygon.append(polygon[0])
-			game.draw_polyline(polygon,Color(STEEL,0.28),1.0,true)
+			for polygon in boss.hull_parts(e): game.draw_colored_polygon(polygon,Color("273347",0.3))
 		for pair in range(3):
 			var angle: float = boss.gantry_angle(e,pair)
-			# Guide-rail light and hazard striping on the end stops.
-			var rail_a: Vector2 = e.p+Vector2(253,-190).rotated(angle)
-			var rail_b: Vector2 = e.p+Vector2(253,190).rotated(angle)
-			game.draw_line(rail_a,rail_b,Color(ink,0.22),1.2,true)
+			stamps.put(gantry,Transform2D(angle,e.p))
+			# A light runs along each guide rail.
 			var runner: float = fmod(clock*0.6+pair*0.33,1.0)
-			BossFx.glow(game,rail_a.lerp(rail_b,runner),10,Color(ink,0.5*sin(runner*PI)))
-			for side in [-1.0,1.0]:
-				for k in range(3):
-					var a: Vector2 = e.p+Vector2(234+k*14,188*side).rotated(angle)
-					var b: Vector2 = e.p+Vector2(244+k*14,200*side).rotated(angle)
-					game.draw_line(a,b,Color(HAZARD,0.7),2,true)
+			BossFx.glow(game,e.p+Vector2(253,lerpf(-190,190,runner)).rotated(angle),10,Color(ink,0.5*sin(runner*PI)))
 		for i in range(6):
 			var color: Color = boss.BLUE if i%2 == 0 else boss.ROSE
 			var flash: float = e.mouth_flash[i]/0.16
@@ -123,15 +138,11 @@ static func draw(boss, game) -> void:
 				for side in [-1.0,1.0]:
 					var flare: Vector2 = mouth+heading*(6+flash*10)+heading.orthogonal()*side*6
 					game.draw_line(mouth,flare,Color(color.lerp(Color.WHITE,0.6),flash),2,true)
-			game.draw_circle(pivot-heading*8,2.5,Color(color,0.9))
+			stamps.put(carriage,Transform2D(boss.gantry_angle(e,i >> 1),pivot))
+			stamps.put(BossFx.disc(),Transform2D(0,Vector2.ONE*2.5,0,pivot-heading*8),Color(color,0.9))
 			var root: Vector2 = boss.root_position(e,i)
 			var root_angle: float = boss.carriage_angle(e,i)+PI/6
-			var hatch := PackedVector2Array()
-			for p in [Vector2(-8,-11),Vector2(8,-11),Vector2(8,11),Vector2(-8,11)]: hatch.append(root+p.rotated(root_angle))
-			game.draw_colored_polygon(hatch,Color("151c2a"))
-			hatch.append(hatch[0])
-			game.draw_polyline(hatch,ink,1.5,true)
-			game.draw_line(root-Vector2.from_angle(root_angle+PI/2)*6,root+Vector2.from_angle(root_angle+PI/2)*6,Color(ink,0.7),2+e.root_flash*6,true)
+			stamps.put(hatch,Transform2D(root_angle,root))
 			# Needle pod on the rail: the aimed-shot source.
 			var needle: Vector2 = boss.needle_position(e,i)
 			var needle_dir := Vector2.from_angle(boss.carriage_angle(e,i))
@@ -146,19 +157,23 @@ static func draw(boss, game) -> void:
 					game.draw_arc(needle,19-progress*7,0,TAU,16,Color("ff788e"),1.5,true)
 					var end: Vector2 = game.attack_end(needle,needle_dir,330)
 					game.draw_line(needle,end,Color(1,0.47,0.56,0.10+progress*0.12),1.5,true)
-			var tip: Vector2 = needle+needle_dir*13
-			var side_offset: Vector2 = needle_dir.orthogonal()*6
-			game.draw_colored_polygon(PackedVector2Array([tip,needle-needle_dir*10+side_offset,needle-needle_dir*5,needle-needle_dir*10-side_offset]),Color("ff788e") if charging else Color("804a60"))
+			stamps.put(pod,Transform2D(needle_dir.angle(),needle),Color("ff788e") if charging else Color("804a60"))
 		# The carapace edge is a real contact boundary, independent of core damage.
-		game.draw_arc(e.p,boss.BODY_RADIUS,0,TAU,72,Color(ink,0.45),2,true)
+		stamps.put(body,Transform2D(0,e.p),ink)
 		if not game.depth_enabled:
 			game.draw_circle(e.p,73,Color("161e2b"))
 			game.draw_circle(e.p,43,ink.darkened(0.25))
 			game.draw_circle(e.p,23,Color("fff6e7"))
 		BossFx.shield_ring(game,e,boss.COUNT,ink,boss.REBUILD)
 		BossFx.energy_core(game,e.p,34,ink,clock,rage)
+		stamps.draw(game)
 		if e.root_flash > 0:
-			for i in range(6): BossFx.glow(game,boss.root_position(e,i),30,Color(ink,e.root_flash/0.4*0.6))
+			# The slots flare over their hatches when a root volley leaves.
+			for i in range(6):
+				var root: Vector2 = boss.root_position(e,i)
+				var slot := Vector2.from_angle(boss.carriage_angle(e,i)+PI/6+PI/2)*6
+				game.draw_line(root-slot,root+slot,Color(ink,0.7),2+e.root_flash*6,true)
+				BossFx.glow(game,root,30,Color(ink,e.root_flash/0.4*0.6))
 		for beam in game.boss.lasers:
 			if beam.owner != e or not beam.get("triad",false): continue
 			var mouth: Vector2 = e.p+beam.heading*82

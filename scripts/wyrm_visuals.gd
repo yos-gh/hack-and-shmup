@@ -195,28 +195,7 @@ static func draw_charge_lane(boss, game, e: Dictionary) -> void:
 
 # Shield plates around the core; the ring keeps its bearing as the head turns.
 static func draw_shields(boss, game, e: Dictionary, ink: Color) -> void:
-	var fade: float = ink.a
-	ink.a = 1.0
-	var inner: float = boss.RING-12.0
-	var outer: float = boss.RING+12.0
-	for k in range(boss.SLOTS):
-		var plate: Dictionary = e.plates[k]
-		var a: float = (k-0.44)*TAU/boss.SLOTS
-		var b: float = (k+0.44)*TAU/boss.SLOTS
-		if plate.hp > 0:
-			var health: float = clampf(plate.hp/plate.max_hp,0,1)
-			var tone := ink.lerp(BossFx.DANGER,1.0-health)
-			var panel := BossFx.arc_band(e.p,a,b,inner,outer)
-			game.draw_colored_polygon(panel,Color(tone.darkened(0.6),0.66*fade))
-			panel.append(panel[0])
-			game.draw_polyline(panel,Color(tone,0.95*fade),1.8,true)
-			game.draw_arc(e.p,outer-4,a+0.05,b-0.05,6,Color(tone.lightened(0.35),0.55*fade),1,true)
-		else:
-			var refill: float = clampf(1.0-plate.timer/maxf(boss.REBUILD,0.001),0,1)
-			var ghost := BossFx.arc_band(e.p,a,b,inner,outer)
-			ghost.append(ghost[0])
-			game.draw_polyline(ghost,Color(ink,0.16*fade),1,true)
-			game.draw_arc(e.p,outer,a,lerpf(a,b,refill),8,Color(ink,0.6*fade),2,true)
+	BossFx.shield_plates(game,e.p,e.plates,boss.SLOTS,Color(ink,1),boss.REBUILD,boss.RING-12.0,boss.RING+12.0,ink.a,1.8,0.66,0.16,false)
 
 static func draw(boss, game) -> void:
 	var clock: float = game.presentation.clock

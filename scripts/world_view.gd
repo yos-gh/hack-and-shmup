@@ -7,6 +7,7 @@ const DepthView = preload("res://scripts/depth_view.gd")
 const BossFx = preload("res://scripts/boss_fx.gd")
 var particle_batch: MultiMesh
 var particles_warmed := false
+var stamps = preload("res://scripts/stamps.gd").new()
 var projectiles = preload("res://scripts/projectile_batches.gd").new()
 var radial_cache: Dictionary = {}
 var radial_floor := -1
@@ -67,6 +68,7 @@ func shock_outline(game, origin: Vector2, radius: float) -> PackedVector2Array:
 # Read-only 2D presentation. All commands use the host CanvasItem during _draw.
 # Combat coordinates and attack clipping remain owned by the simulation.
 func draw(game, screen: Vector2) -> void:
+	stamps.begin_frame()
 	if game.depth_enabled:
 		game.draw_texture_rect(game.depth_view.viewport.get_texture(), Rect2(Vector2.ZERO, screen), false)
 	game.draw_set_transform_matrix(game.world_transform())
@@ -84,22 +86,23 @@ func draw(game, screen: Vector2) -> void:
 					var edge = p + Vector2(16,16) + Vector2(d) * 16
 					var side = Vector2(-d.y, d.x) * 16
 					game.draw_line(edge - side, edge + side, Color("354858") if visible else Color("16202d"), 3)
-	game.presentation.draw_world(game)
+	game.presentation.draw_world(game,view)
 	if game.stairs_unlocked and game.discovered.has(game.goal_room): game.presentation.draw_stairs(game)
 	draw_lasers(game)
-	if game.boss_floor and game.boss_variant == 0: game.boss.fortress.draw(game)
-	if game.boss_floor and game.boss_variant == 1: game.boss.bastion.draw(game)
-	if game.boss_floor and game.boss_variant == 2: game.boss.triad.draw(game)
-	if game.boss_floor and game.boss_variant == 3: game.boss.wyrm.draw(game)
+	if game.boss_floor:
+		game.boss.controller(game.boss_variant).draw(game)
+		stamps.draw(game)
 	for e in game.enemies:
-		var room: int = game.cells.get(game.tile(e.p), -1)
-		if room >= 0 and not game.discovered.has(room): continue
 		var p: Vector2 = e.p
-		MobVisuals.draw_warning(game,e)
-		if e.kind == Catalog.Enemy.BOSS: continue
-		# Every remaining mob mark stays within 25px of its body, inside the
-		# view's 32px margin, so off-screen mobs would draw nothing visible.
-		if not view.has_point(p): continue
+		var warps: bool = e.kind == Catalog.Enemy.INTERCEPTOR
+		# Every mob mark but a warp preview stays within 25px of its body, inside
+		# the view's 32px margin, so off-screen mobs would draw nothing visible.
+		if (not warps and not view.has_point(p)) or e.kind == Catalog.Enemy.BOSS: continue
+		var room: int = game.cells.get(game.tile(p), -1)
+		if room >= 0 and not game.discovered.has(room): continue
+		if warps:
+			MobVisuals.draw_warning(game,e)
+			if not view.has_point(p): continue
 		var warning = game.attack_warning(e)
 		if e.has("drop"): draw_carrier_mark(game,e)
 		if not e.active:
@@ -309,21 +312,38 @@ func draw_lane_fills(game, rays: Array, direction: Vector2, color: Color) -> voi
 	var points := PackedVector2Array()
 	var indices := PackedInt32Array()
 	var tapers: Array = TAPER_SAMPLES.map(func(d): return game.LanceTrace.taper(d))
-	for ray in rays:
-		var length: float = ray.p.distance_to(ray.end)
-		if length*length < 0.01: continue
-		var offset: Vector2 = ray.p-ray.origin
-		var half: float = ray.width*0.5
-		var base := points.size()
-		for j in range(TAPER_SAMPLES.size()+1):
-			var d: float = TAPER_SAMPLES[j] if j < TAPER_SAMPLES.size() else length
-			if d >= length and j < TAPER_SAMPLES.size(): continue
-			var t: float = tapers[j] if j < TAPER_SAMPLES.size() else game.LanceTrace.taper(length)
-			var center: Vector2 = ray.origin+offset*t+direction*d
-			points.append(center-side*half*t)
-			points.append(center+side*half*t)
-		for k in range(base,points.size()-2,2):
-			indices.append_array([k,k+2,k+1,k+1,k+2,k+3])
+	# The tapered muzzle is one shape when no lane ends inside it, which leaves
+	# each lane a single straight quad.
+	var shared: bool = rays.all(func(ray): return ray.p.distance_squared_to(ray.end) > game.LanceTrace.TAPER_LENGTH*game.LanceTrace.TAPER_LENGTH)
+	if shared:
+		var half: float = rays[0].width*rays.size()*0.5
+		for j in range(TAPER_SAMPLES.size()):
+			var center: Vector2 = rays[0].origin+direction*TAPER_SAMPLES[j]
+			points.append(center-side*half*tapers[j])
+			points.append(center+side*half*tapers[j])
+		for k in range(0,points.size()-2,2): indices.append_array([k,k+2,k+1,k+1,k+2,k+3])
+		for ray in rays:
+			var edge: Vector2 = side*ray.width*0.5
+			var start: Vector2 = ray.p+direction*TAPER_SAMPLES[-1]
+			var base := points.size()
+			points.append_array([start-edge,start+edge,ray.end-edge,ray.end+edge])
+			indices.append_array([base,base+2,base+1,base+1,base+2,base+3])
+	else:
+		for ray in rays:
+			var length: float = ray.p.distance_to(ray.end)
+			if length*length < 0.01: continue
+			var offset: Vector2 = ray.p-ray.origin
+			var half: float = ray.width*0.5
+			var base := points.size()
+			for j in range(TAPER_SAMPLES.size()+1):
+				var d: float = TAPER_SAMPLES[j] if j < TAPER_SAMPLES.size() else length
+				if d >= length and j < TAPER_SAMPLES.size(): continue
+				var t: float = tapers[j] if j < TAPER_SAMPLES.size() else game.LanceTrace.taper(length)
+				var center: Vector2 = ray.origin+offset*t+direction*d
+				points.append(center-side*half*t)
+				points.append(center+side*half*t)
+			for k in range(base,points.size()-2,2):
+				indices.append_array([k,k+2,k+1,k+1,k+2,k+3])
 	if indices.is_empty(): return
 	RenderingServer.canvas_item_add_triangle_array(game.get_canvas_item(),indices,points,PackedColorArray([color]))
 
