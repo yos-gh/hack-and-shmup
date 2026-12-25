@@ -344,8 +344,10 @@ func finish(key: String) -> void:
 	var count: int = written[key]
 	if count == 0 and warm_frames > 0 and get_parent().title_screen:
 		# Compile every glyph pipeline behind the title, not during the first fight.
+		# The engine draws, and so compiles, only what has a size and is in view: a
+		# speck far below one pixel, in the middle of the screen.
 		count = 1
-		mesh.set_instance_transform(0,Transform3D(Basis.from_scale(Vector3.ZERO),Vector3.ZERO))
+		mesh.set_instance_transform(0,Transform3D(Basis.from_scale(Vector3.ONE*0.001),project_point(get_parent().view_origin())))
 		mesh.set_instance_color(0,Color.TRANSPARENT)
 	if mesh.visible_instance_count != count: mesh.visible_instance_count = count
 

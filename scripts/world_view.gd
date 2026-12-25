@@ -6,7 +6,6 @@ const Pickups = preload("res://scripts/pickups.gd")
 const DepthView = preload("res://scripts/depth_view.gd")
 const BossFx = preload("res://scripts/boss_fx.gd")
 var particle_batch: MultiMesh
-var particles_warmed := false
 var stamps = preload("res://scripts/stamps.gd").new()
 var projectiles = preload("res://scripts/projectile_batches.gd").new()
 var radial_cache: Dictionary = {}
@@ -482,14 +481,13 @@ func draw_particles(game) -> void:
 		particle_batch.set_instance_color(i,Color(p.color.lerp(Color.WHITE,fade*fade*0.55),minf(1,fade*1.4)))
 	if count > 0:
 		game.draw_multimesh(particle_batch,null)
-		particles_warmed = true
-	elif not particles_warmed:
-		# Prepare the canvas pipeline before the first mass kill, not during it.
+	elif game.title_screen:
+		# Prepare the canvas pipeline behind the title, not on the first shot. Every
+		# title frame draws it: a redraw before the frame is shown drops the commands.
 		particle_batch.visible_instance_count = 1
 		particle_batch.set_instance_transform_2d(0,Transform2D.IDENTITY)
 		particle_batch.set_instance_color(0,Color.TRANSPARENT)
 		game.draw_multimesh(particle_batch,null)
-		particles_warmed = true
 
 static func damage_number(damage: float) -> String:
 	return str(roundi(damage * 10.0))
